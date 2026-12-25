@@ -1,0 +1,78 @@
+.unified-sidebar-container {
+    border-radius: 12px;
+    padding: 14px;
+    color: #eef2f7;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.usb-section {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid rgba(255, 255, 255, 0.10);
+}
+
+.usb-section-title {
+    font-weight: bold;
+    color: #7cc4fa;
+    margin-bottom: 4px;
+}
+
+.usb-clock {
+    font-weight: bold;
+    color: #ffffff;
+}
+
+.usb-date {
+    color: #b8c4d4;
+    margin-bottom: 4px;
+}
+
+.usb-cal-grid {
+    font-family: monospace;
+    color: #dce4ee;
+}
+
+.usb-row {
+    margin-top: 2px;
+    margin-bottom: 2px;
+}
+
+.usb-label-muted {
+    color: #9fb0c4;
+}
+
+.usb-value {
+    font-weight: bold;
+    color: #f4f7fb;
+}
+
+.usb-bar-bg {
+    background-color: rgba(255, 255, 255, 0.12);
+    border-radius: 4px;
+    height: 7px;
+    margin-top: 2px;
+    margin-bottom: 4px;
+}
+
+.usb-bar-fill {
+    background-color: #56b6c2;
+    border-radius: 4px;
+    height: 7px;
+}
+
+.usb-bar-warn {
+    background-color: #e5c07b;
+    border-radius: 4px;
+    height: 7px;
+}
+
+.usb-bar-crit {
+    background-color: #e06c75;
+    border-radius: 4px;
+    height: 7px;
+}
+
+.usb-graph-area {
+    margin-top: 4px;
+    margin-bottom: 4px;
+}

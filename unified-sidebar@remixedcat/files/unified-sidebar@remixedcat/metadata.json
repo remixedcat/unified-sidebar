@@ -1,0 +1,8 @@
+{
+    "uuid": "unified-sidebar@remixedcat",
+    "name": "Unified System Sidebar",
+    "description": "All-in-one desktop sidebar desklet displaying clock, calendar, weather forecast, CPU, RAM, disk usage/I/O graphs, temperatures, and network stats.",
+    "version": "1.7.1",
+    "max-instances": 1,
+    "prevent-decorations": true
+}
