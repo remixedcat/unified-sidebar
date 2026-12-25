@@ -1,0 +1,1401 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# Unified System Sidebar Cinnamon Desklet Installer (v1.7.1)
+# UUID: unified-sidebar@remixedcat
+# Fixes & Features:
+#   - Fixes disk space text truncation ("9.8 ...") on opacity/settings updates:
+#     * Disables Clutter ellipsization on disk space & sensor value labels
+#     * Places partition space usage ("9.8 TB / 14.5 TB (68%) • Free: 4.7 TB")
+#       on its own dedicated full-width line instead of sharing a squeezed row
+#     * Separates visual appearance updates (opacity/width) from full card rebuilds
+#   - Automatic IP Geolocation toggle + "Refresh IP Location Now" button for Weather
+#   - Separate temperature unit selectors for Weather (°F/°C) and System Sensors (°C/°F)
+#   - Auto-detects ALL block device partitions (mounted & unmounted) via lsblk/df
+#   - Live Cairo-rendered Disk Space & Disk I/O History Graphs per partition
+# ==============================================================================
+
+set -euo pipefail
+
+UUID="unified-sidebar@remixedcat"
+DESKLET_DIR="$HOME/.local/share/cinnamon/desklets/$UUID"
+ICON_DIR="$DESKLET_DIR/icons"
+
+echo "============================================================"
+echo " Installing Unified System Sidebar Desklet (v1.7.1)"
+echo " Target: $DESKLET_DIR"
+echo "============================================================"
+
+mkdir -p "$DESKLET_DIR" "$ICON_DIR"
+
+# ------------------------------------------------------------------------------
+# 1. Generate SVG Section Icons
+# ------------------------------------------------------------------------------
+echo "[1/5] Generating section icons..."
+
+cat << 'EOF' > "$ICON_DIR/disk.svg"
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#60a5fa" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <ellipse cx="12" cy="5" rx="9" ry="3"></ellipse>
+  <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"></path>
+  <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"></path>
+</svg>
+EOF
+
+cat << 'EOF' > "$ICON_DIR/cpu.svg"
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <rect x="4" y="4" width="16" height="16" rx="2" ry="2"></rect>
+  <rect x="9" y="9" width="6" height="6"></rect>
+  <line x1="9" y1="1" x2="9" y2="4"></line>
+  <line x1="15" y1="1" x2="15" y2="4"></line>
+  <line x1="9" y1="20" x2="9" y2="23"></line>
+  <line x1="15" y1="20" x2="15" y2="23"></line>
+  <line x1="20" y1="9" x2="23" y2="9"></line>
+  <line x1="20" y1="14" x2="23" y2="14"></line>
+  <line x1="1" y1="9" x2="4" y2="9"></line>
+  <line x1="1" y1="14" x2="4" y2="14"></line>
+</svg>
+EOF
+
+cat << 'EOF' > "$ICON_DIR/network.svg"
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#a78bfa" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
+</svg>
+EOF
+
+cat << 'EOF' > "$ICON_DIR/temp.svg"
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#f87171" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M14 14.76V3.5a2.5 2.5 0 0 0-5 0v11.26a4.5 4.5 0 1 0 5 0z"></path>
+</svg>
+EOF
+
+# ------------------------------------------------------------------------------
+# 2. Detect All Disk Partitions & Temperature Sensors, Generate metadata.json
+#    and settings-schema.json
+# ------------------------------------------------------------------------------
+echo "[2/5] Detecting all disk partitions and hardware sensors..."
+
+python3 - << 'PYEOF'
+import json
+import os
+import re
+import subprocess
+
+uuid = "unified-sidebar@remixedcat"
+desklet_dir = os.path.expanduser(f"~/.local/share/cinnamon/desklets/{uuid}")
+
+metadata = {
+    "uuid": uuid,
+    "name": "Unified System Sidebar",
+    "description": "All-in-one dark sidebar with clock, native JS calendar, 5-day weather with automatic IP geolocation, CPU/RAM, temperature sensors with independent units, network stats, and live Cairo graphs for all disk partitions.",
+    "version": "1.7.1",
+    "prevent-decorations": True
+}
+with open(os.path.join(desklet_dir, "metadata.json"), "w", encoding="utf-8") as f:
+    json.dump(metadata, f, indent=2)
+
+partitions = []
+try:
+    raw = subprocess.check_output(
+        ["lsblk", "-J", "-b", "-o", "NAME,KNAME,TYPE,FSTYPE,LABEL,MOUNTPOINT,SIZE,MODEL,PKNAME"],
+        text=True
+    )
+    data = json.loads(raw)
+
+    def walk_devices(nodes, parent_model=""):
+        for dev in nodes:
+            dtype = dev.get("type", "")
+            model = (dev.get("model") or parent_model or "").strip()
+            kname = dev.get("kname") or dev.get("name") or ""
+            fstype = (dev.get("fstype") or "").strip()
+            label = (dev.get("label") or "").strip()
+            mountpoint = (dev.get("mountpoint") or "").strip()
+            size_bytes = int(dev.get("size") or 0)
+
+            children = dev.get("children") or []
+            is_leaf_fs = (dtype == "disk" and not children and fstype != "")
+            if dtype in ("part", "crypt", "lvm", "raid0", "raid1", "raid5", "raid10") or is_leaf_fs:
+                if size_bytes >= 16 * 1024 * 1024 or mountpoint:
+                    safe_key = "part_" + re.sub(r"[^a-zA-Z0-9_]", "_", kname)
+                    size_gb = size_bytes / (1024 ** 3)
+                    size_str = f"{size_gb:.1f} GB" if size_gb >= 1.0 else f"{size_bytes / (1024 ** 2):.0f} MB"
+                    desc_parts = [f"/dev/{kname}"]
+                    if label:
+                        desc_parts.append(f"[{label}]")
+                    if mountpoint:
+                        desc_parts.append(f"-> {mountpoint}")
+                    else:
+                        desc_parts.append("(unmounted)")
+                    if fstype:
+                        desc_parts.append(f"({fstype}, {size_str})")
+                    else:
+                        desc_parts.append(f"({size_str})")
+
+                    partitions.append({
+                        "key": safe_key,
+                        "kname": kname,
+                        "dev": f"/dev/{kname}",
+                        "label": label,
+                        "mountpoint": mountpoint,
+                        "fstype": fstype,
+                        "size_bytes": size_bytes,
+                        "size_str": size_str,
+                        "model": model,
+                        "description": " ".join(desc_parts),
+                        "default_enabled": bool(mountpoint and fstype != "swap")
+                    })
+            if children:
+                walk_devices(children, model)
+
+    walk_devices(data.get("blockdevices", []))
+except Exception as e:
+    print(f"Warning: lsblk detection fallback triggered: {e}")
+
+if not partitions:
+    partitions.append({
+        "key": "part_root",
+        "kname": "root",
+        "dev": "/",
+        "label": "Root",
+        "mountpoint": "/",
+        "fstype": "auto",
+        "size_bytes": 0,
+        "size_str": "",
+        "model": "",
+        "description": "Root Filesystem (/)",
+        "default_enabled": True
+    })
+
+with open(os.path.join(desklet_dir, "partitions.json"), "w", encoding="utf-8") as f:
+    json.dump(partitions, f, indent=2)
+
+sensors = []
+hwmon_base = "/sys/class/hwmon"
+if os.path.isdir(hwmon_base):
+    for hw in sorted(os.listdir(hwmon_base)):
+        hw_path = os.path.join(hwmon_base, hw)
+        chip_name = hw
+        name_file = os.path.join(hw_path, "name")
+        if os.path.isfile(name_file):
+            try:
+                chip_name = open(name_file, "r", encoding="utf-8").read().strip()
+            except Exception:
+                pass
+        for entry in sorted(os.listdir(hw_path)):
+            if re.match(r"^temp\d+_input$", entry):
+                idx = entry.split("_")[0]
+                label_file = os.path.join(hw_path, f"{idx}_label")
+                s_label = idx
+                if os.path.isfile(label_file):
+                    try:
+                        s_label = open(label_file, "r", encoding="utf-8").read().strip()
+                    except Exception:
+                        pass
+                s_key = "sensor_" + re.sub(r"[^a-zA-Z0-9_]", "_", f"{hw}_{idx}")
+                sensors.append({
+                    "key": s_key,
+                    "path": os.path.join(hw_path, entry),
+                    "chip": chip_name,
+                    "label": f"{chip_name}: {s_label}"
+                })
+
+with open(os.path.join(desklet_dir, "sensors.json"), "w", encoding="utf-8") as f:
+    json.dump(sensors, f, indent=2)
+
+schema = {
+    "layout": {
+        "type": "layout",
+        "pages": ["general_page", "disks_page", "sensors_page"],
+        "general_page": {
+            "type": "page",
+            "title": "General & Layout",
+            "sections": ["appearance_sec", "modules_sec", "weather_sec"]
+        },
+        "disks_page": {
+            "type": "page",
+            "title": "Disk Partitions",
+            "sections": ["disk_master_sec", "disk_list_sec"]
+        },
+        "sensors_page": {
+            "type": "page",
+            "title": "Sensors & Network",
+            "sections": ["net_sec", "sensor_unit_sec", "sensor_list_sec"]
+        },
+        "appearance_sec": {
+            "type": "section",
+            "title": "Appearance & Refresh",
+            "keys": ["sidebar_width", "bg_opacity", "update_interval", "use_24h"]
+        },
+        "modules_sec": {
+            "type": "section",
+            "title": "Visible Sections",
+            "keys": ["show_clock", "show_calendar", "show_weather", "show_cpu", "show_memory", "show_disks", "show_sensors", "show_network"]
+        },
+        "weather_sec": {
+            "type": "section",
+            "title": "Weather & Geolocation Settings",
+            "keys": ["weather_auto_geo", "weather_geo_btn", "weather_lat", "weather_lon", "weather_location_label", "weather_unit"]
+        },
+        "disk_master_sec": {
+            "type": "section",
+            "title": "Disk Partition Display Options",
+            "keys": ["show_all_partitions", "show_unmounted_partitions", "show_disk_space_graph", "show_disk_io_graph"]
+        },
+        "disk_list_sec": {
+            "type": "section",
+            "title": "Individual Detected Partitions",
+            "keys": [p["key"] for p in partitions]
+        },
+        "net_sec": {
+            "type": "section",
+            "title": "Network Interface",
+            "keys": ["net_interface"]
+        },
+        "sensor_unit_sec": {
+            "type": "section",
+            "title": "Hardware Temperature Display",
+            "keys": ["sensor_unit"]
+        },
+        "sensor_list_sec": {
+            "type": "section",
+            "title": "Detected Hardware Temperature Sensors",
+            "keys": [s["key"] for s in sensors] if sensors else ["no_sensors_info"]
+        }
+    },
+    "sidebar_width": {
+        "type": "spinbutton",
+        "default": 320,
+        "min": 240,
+        "max": 520,
+        "step": 10,
+        "units": "px",
+        "description": "Sidebar width"
+    },
+    "bg_opacity": {
+        "type": "scale",
+        "default": 0.90,
+        "min": 0.30,
+        "max": 1.00,
+        "step": 0.05,
+        "description": "Dark background opacity"
+    },
+    "update_interval": {
+        "type": "spinbutton",
+        "default": 2,
+        "min": 1,
+        "max": 30,
+        "step": 1,
+        "units": "sec",
+        "description": "Refresh interval (seconds)"
+    },
+    "use_24h": {
+        "type": "switch",
+        "default": False,
+        "description": "Use 24-hour clock format"
+    },
+    "show_clock": {
+        "type": "switch",
+        "default": True,
+        "description": "Show Clock & System Uptime"
+    },
+    "show_calendar": {
+        "type": "switch",
+        "default": True,
+        "description": "Show Monthly Calendar"
+    },
+    "show_weather": {
+        "type": "switch",
+        "default": True,
+        "description": "Show 5-Day Weather Forecast"
+    },
+    "show_cpu": {
+        "type": "switch",
+        "default": True,
+        "description": "Show CPU Usage & Per-Core Bars"
+    },
+    "show_memory": {
+        "type": "switch",
+        "default": True,
+        "description": "Show RAM & Swap Usage"
+    },
+    "show_disks": {
+        "type": "switch",
+        "default": True,
+        "description": "Show Disk Partitions Section"
+    },
+    "show_sensors": {
+        "type": "switch",
+        "default": True,
+        "description": "Show Temperature Sensors"
+    },
+    "show_network": {
+        "type": "switch",
+        "default": True,
+        "description": "Show Network Speeds & Totals"
+    },
+    "weather_auto_geo": {
+        "type": "switch",
+        "default": True,
+        "description": "Automatic IP Geolocation (auto-updates coordinates on startup & periodically)"
+    },
+    "weather_geo_btn": {
+        "type": "button",
+        "description": "Detect Location from IP Now",
+        "callback": "onGeoLocateButtonPressed"
+    },
+    "weather_lat": {
+        "type": "entry",
+        "default": "39.2667",
+        "description": "Weather Latitude"
+    },
+    "weather_lon": {
+        "type": "entry",
+        "default": "-81.5615",
+        "description": "Weather Longitude"
+    },
+    "weather_location_label": {
+        "type": "entry",
+        "default": "",
+        "description": "Detected / Custom Location Name (optional)"
+    },
+    "weather_unit": {
+        "type": "combobox",
+        "default": "fahrenheit",
+        "options": {
+            "Fahrenheit (°F)": "fahrenheit",
+            "Celsius (°C)": "celsius"
+        },
+        "description": "Weather Temperature Unit"
+    },
+    "sensor_unit": {
+        "type": "combobox",
+        "default": "celsius",
+        "options": {
+            "Celsius (°C)": "celsius",
+            "Fahrenheit (°F)": "fahrenheit"
+        },
+        "description": "System Sensor Temperature Unit"
+    },
+    "show_all_partitions": {
+        "type": "switch",
+        "default": False,
+        "description": "Override individual toggles and show ALL detected partitions"
+    },
+    "show_unmounted_partitions": {
+        "type": "switch",
+        "default": True,
+        "description": "Include unmounted partitions when enabled"
+    },
+    "show_disk_space_graph": {
+        "type": "switch",
+        "default": True,
+        "description": "Show visual space usage bar/graph per partition"
+    },
+    "show_disk_io_graph": {
+        "type": "switch",
+        "default": True,
+        "description": "Show live Cairo Read/Write I/O history graph per partition"
+    },
+    "net_interface": {
+        "type": "entry",
+        "default": "auto",
+        "description": "Network interface name (e.g., enp3s0, wlp2s0, or auto)"
+    }
+}
+
+for p in partitions:
+    schema[p["key"]] = {
+        "type": "switch",
+        "default": p["default_enabled"],
+        "description": p["description"]
+    }
+
+if sensors:
+    for s in sensors:
+        schema[s["key"]] = {
+            "type": "switch",
+            "default": True,
+            "description": s["label"]
+        }
+else:
+    schema["no_sensors_info"] = {
+        "type": "label",
+        "description": "No /sys/class/hwmon temperature sensors detected."
+    }
+
+with open(os.path.join(desklet_dir, "settings-schema.json"), "w", encoding="utf-8") as f:
+    json.dump(schema, f, indent=2)
+
+print(f"Detected {len(partitions)} disk partition(s) and {len(sensors)} temperature sensor(s).")
+PYEOF
+
+# ------------------------------------------------------------------------------
+# 3. Write stylesheet.css (Forced Dark Frame & Clean Typography)
+# ------------------------------------------------------------------------------
+echo "[3/5] Writing stylesheet.css..."
+
+cat << 'EOF' > "$DESKLET_DIR/stylesheet.css"
+.usb-container {
+    background-color: rgba(15, 18, 25, 0.92);
+    border: 1px solid rgba(148, 163, 184, 0.25);
+    border-radius: 12px;
+    padding: 14px;
+    color: #f1f5f9;
+    font-family: "Ubuntu", "Noto Sans", sans-serif;
+}
+
+.usb-section {
+    background-color: rgba(30, 41, 59, 0.55);
+    border: 1px solid rgba(71, 85, 105, 0.35);
+    border-radius: 8px;
+    padding: 10px;
+    margin-bottom: 10px;
+}
+
+.usb-section-title {
+    font-size: 11px;
+    font-weight: bold;
+    color: #93c5fd;
+    letter-spacing: 0.8px;
+    margin-bottom: 6px;
+}
+
+.usb-clock-time {
+    font-size: 28px;
+    font-weight: bold;
+    color: #ffffff;
+}
+
+.usb-clock-date {
+    font-size: 12px;
+    color: #cbd5e1;
+}
+
+.usb-uptime {
+    font-size: 11px;
+    color: #94a3b8;
+    margin-top: 3px;
+}
+
+.usb-cal-header {
+    font-size: 12px;
+    font-weight: bold;
+    color: #e2e8f0;
+    margin-bottom: 4px;
+}
+
+.usb-cal-grid {
+    font-family: "Ubuntu Mono", "DejaVu Sans Mono", monospace;
+    font-size: 11px;
+    color: #cbd5e1;
+}
+
+.usb-row-label {
+    font-size: 11px;
+    color: #e2e8f0;
+}
+
+.usb-row-sub {
+    font-size: 10px;
+    color: #94a3b8;
+}
+
+.usb-row-val {
+    font-size: 11px;
+    font-weight: bold;
+    color: #f8fafc;
+}
+
+.usb-disk-card {
+    background-color: rgba(15, 23, 42, 0.65);
+    border: 1px solid rgba(51, 65, 85, 0.5);
+    border-radius: 6px;
+    padding: 7px;
+    margin-bottom: 6px;
+}
+
+.usb-weather-row {
+    padding: 3px 0;
+    border-bottom: 1px solid rgba(71, 85, 105, 0.25);
+}
+EOF
+
+# ------------------------------------------------------------------------------
+# 4. Write desklet.js
+# ------------------------------------------------------------------------------
+echo "[4/5] Writing desklet.js..."
+
+cat << 'EOF' > "$DESKLET_DIR/desklet.js"
+const Desklet = imports.ui.desklet;
+const St = imports.gi.St;
+const GLib = imports.gi.GLib;
+const Gio = imports.gi.Gio;
+const Mainloop = imports.mainloop;
+const Settings = imports.ui.settings;
+const Clutter = imports.gi.Clutter;
+const Pango = imports.gi.Pango;
+const Cairo = imports.cairo;
+const Soup = imports.gi.Soup;
+const ByteArray = imports.byteArray;
+
+const UUID = "unified-sidebar@remixedcat";
+const DESKLET_PATH = GLib.get_home_dir() + "/.local/share/cinnamon/desklets/" + UUID;
+const MAX_HISTORY = 40;
+
+function readFileText(path) {
+    try {
+        let [ok, contents] = GLib.file_get_contents(path);
+        if (ok) {
+            return ByteArray.toString(contents);
+        }
+    } catch (e) {}
+    return null;
+}
+
+function formatBytes(bytes) {
+    if (!bytes || bytes <= 0) return "0 B";
+    const units = ["B", "KB", "MB", "GB", "TB"];
+    let i = Math.floor(Math.log(bytes) / Math.log(1024));
+    i = Math.min(i, units.length - 1);
+    return (bytes / Math.pow(1024, i)).toFixed(i === 0 ? 0 : 1) + " " + units[i];
+}
+
+function formatRate(bytesPerSec) {
+    if (!bytesPerSec || bytesPerSec <= 0) return "0 B/s";
+    return formatBytes(bytesPerSec) + "/s";
+}
+
+function makeNoEllipsizeLabel(opts) {
+    let lbl = new St.Label(opts);
+    if (lbl.clutter_text) {
+        lbl.clutter_text.set_ellipsize(Pango.EllipsizeMode.NONE);
+    }
+    return lbl;
+}
+
+function UnifiedSidebarDesklet(metadata, deskletId) {
+    this._init(metadata, deskletId);
+}
+
+UnifiedSidebarDesklet.prototype = {
+    __proto__: Desklet.Desklet.prototype,
+
+    _init: function(metadata, deskletId) {
+        Desklet.Desklet.prototype._init.call(this, metadata, deskletId);
+        this.setHeader("Unified System Sidebar");
+
+        this._partitions = [];
+        this._sensors = [];
+        try {
+            let pRaw = readFileText(DESKLET_PATH + "/partitions.json");
+            if (pRaw) this._partitions = JSON.parse(pRaw);
+        } catch (e) {}
+        try {
+            let sRaw = readFileText(DESKLET_PATH + "/sensors.json");
+            if (sRaw) this._sensors = JSON.parse(sRaw);
+        } catch (e) {}
+
+        this._prevCpu = null;
+        this._prevDiskStats = {};
+        this._diskIoHistory = {};
+        this._prevNet = null;
+        this._lastTickTime = GLib.get_monotonic_time();
+        this._weatherData = null;
+        this._lastWeatherFetch = 0;
+        this._lastWeatherUnit = null;
+        this._lastWeatherCoords = null;
+        this._lastGeoFetch = 0;
+        this._geoInFlight = false;
+
+        this.settings = new Settings.DeskletSettings(this, UUID, deskletId);
+        this._bindSettings();
+
+        this._buildUI();
+        this._updateAll();
+        this._scheduleLoop();
+    },
+
+    _bindSettings: function() {
+        // Appearance-only settings do not rebuild disk cards or reset label geometry
+        this.settings.bind("bg_opacity", "bg_opacity", this._onAppearanceChanged.bind(this));
+        this.settings.bind("sidebar_width", "sidebar_width", this._onAppearanceChanged.bind(this));
+        this.settings.bind("update_interval", "update_interval", this._scheduleLoop.bind(this));
+
+        const generalKeys = [
+            "use_24h", "show_clock", "show_calendar", "show_weather", "show_cpu",
+            "show_memory", "show_disks", "show_sensors", "show_network",
+            "weather_auto_geo", "weather_lat", "weather_lon",
+            "weather_location_label", "weather_unit", "sensor_unit", "net_interface"
+        ];
+        for (let k of generalKeys) {
+            this.settings.bind(k, k, this._onGeneralSettingsChanged.bind(this));
+        }
+
+        const diskKeys = [
+            "show_all_partitions", "show_unmounted_partitions",
+            "show_disk_space_graph", "show_disk_io_graph"
+        ];
+        for (let k of diskKeys) {
+            this.settings.bind(k, k, this._onDiskSettingsChanged.bind(this));
+        }
+        for (let p of this._partitions) {
+            this.settings.bind(p.key, p.key, this._onDiskSettingsChanged.bind(this));
+        }
+        for (let s of this._sensors) {
+            this.settings.bind(s.key, s.key, this._onGeneralSettingsChanged.bind(this));
+        }
+    },
+
+    onGeoLocateButtonPressed: function() {
+        this._fetchIpGeolocation(true);
+    },
+
+    _onAppearanceChanged: function() {
+        this._applyContainerStyle();
+    },
+
+    _onDiskSettingsChanged: function() {
+        this._rebuildDiskCards();
+        this._updateDisks(1.0);
+    },
+
+    _onGeneralSettingsChanged: function() {
+        this._updateWeatherHeader();
+        this._updateAll();
+    },
+
+    _applyContainerStyle: function() {
+        if (!this._mainBox) return;
+        let w = this.sidebar_width || 320;
+        let op = (this.bg_opacity !== undefined) ? this.bg_opacity : 0.92;
+        this._mainBox.set_style(
+            "width: " + w + "px; background-color: rgba(15, 18, 25, " + op.toFixed(2) + ");"
+        );
+        if (this._mainBox.queue_relayout) {
+            this._mainBox.queue_relayout();
+        }
+    },
+
+    _buildUI: function() {
+        this._mainBox = new St.BoxLayout({
+            vertical: true,
+            style_class: "usb-container"
+        });
+        this._applyContainerStyle();
+
+        // 1. Clock & Uptime
+        this._clockSec = new St.BoxLayout({ vertical: true, style_class: "usb-section" });
+        this._timeLabel = new St.Label({ text: "--:--", style_class: "usb-clock-time" });
+        this._dateLabel = new St.Label({ text: "---", style_class: "usb-clock-date" });
+        this._uptimeLabel = new St.Label({ text: "Uptime: --", style_class: "usb-uptime" });
+        this._clockSec.add_child(this._timeLabel);
+        this._clockSec.add_child(this._dateLabel);
+        this._clockSec.add_child(this._uptimeLabel);
+        this._mainBox.add_child(this._clockSec);
+
+        // 2. Native JS Calendar
+        this._calSec = new St.BoxLayout({ vertical: true, style_class: "usb-section" });
+        this._calHeader = new St.Label({ text: "CALENDAR", style_class: "usb-section-title" });
+        this._calBody = new St.Label({ text: "", style_class: "usb-cal-grid" });
+        this._calSec.add_child(this._calHeader);
+        this._calSec.add_child(this._calBody);
+        this._mainBox.add_child(this._calSec);
+
+        // 3. 5-Day Weather
+        this._weatherSec = new St.BoxLayout({ vertical: true, style_class: "usb-section" });
+        this._weatherHeader = new St.Label({ text: "5-DAY FORECAST", style_class: "usb-section-title" });
+        this._weatherSec.add_child(this._weatherHeader);
+        this._weatherBox = new St.BoxLayout({ vertical: true });
+        this._weatherSec.add_child(this._weatherBox);
+        this._mainBox.add_child(this._weatherSec);
+
+        // 4. CPU & Individual Cores
+        this._cpuSec = new St.BoxLayout({ vertical: true, style_class: "usb-section" });
+        this._cpuHeader = new St.Label({ text: "CPU USAGE", style_class: "usb-section-title" });
+        this._cpuSec.add_child(this._cpuHeader);
+        this._cpuCoresBox = new St.BoxLayout({ vertical: true });
+        this._cpuSec.add_child(this._cpuCoresBox);
+        this._mainBox.add_child(this._cpuSec);
+
+        // 5. Memory & Swap
+        this._memSec = new St.BoxLayout({ vertical: true, style_class: "usb-section" });
+        this._memSec.add_child(new St.Label({ text: "MEMORY & SWAP", style_class: "usb-section-title" }));
+        this._memLabel = makeNoEllipsizeLabel({ text: "RAM: --", style_class: "usb-row-label" });
+        this._swapLabel = makeNoEllipsizeLabel({ text: "Swap: --", style_class: "usb-row-sub" });
+        this._memBar = this._createBarCanvas(0, "#38bdf8");
+        this._memSec.add_child(this._memLabel);
+        this._memSec.add_child(this._memBar.actor);
+        this._memSec.add_child(this._swapLabel);
+        this._mainBox.add_child(this._memSec);
+
+        // 6. All Disk Partitions (Space + Live I/O Graphs)
+        this._diskSec = new St.BoxLayout({ vertical: true, style_class: "usb-section" });
+        this._diskHeader = new St.Label({ text: "DISK PARTITIONS", style_class: "usb-section-title" });
+        this._diskSec.add_child(this._diskHeader);
+        this._diskCardsBox = new St.BoxLayout({ vertical: true });
+        this._diskSec.add_child(this._diskCardsBox);
+        this._mainBox.add_child(this._diskSec);
+
+        // 7. Temperature Sensors
+        this._sensorSec = new St.BoxLayout({ vertical: true, style_class: "usb-section" });
+        this._sensorSec.add_child(new St.Label({ text: "TEMPERATURES", style_class: "usb-section-title" }));
+        this._sensorBox = new St.BoxLayout({ vertical: true });
+        this._sensorSec.add_child(this._sensorBox);
+        this._mainBox.add_child(this._sensorSec);
+
+        // 8. Network Speeds & Totals
+        this._netSec = new St.BoxLayout({ vertical: true, style_class: "usb-section" });
+        this._netHeader = new St.Label({ text: "NETWORK", style_class: "usb-section-title" });
+        this._netSpeedLabel = makeNoEllipsizeLabel({ text: "Down: --  |  Up: --", style_class: "usb-row-label" });
+        this._netTotalLabel = makeNoEllipsizeLabel({ text: "Total RX: --  |  TX: --", style_class: "usb-row-sub" });
+        this._netSec.add_child(this._netHeader);
+        this._netSec.add_child(this._netSpeedLabel);
+        this._netSec.add_child(this._netTotalLabel);
+        this._mainBox.add_child(this._netSec);
+
+        this._updateWeatherHeader();
+        this._rebuildDiskCards();
+        this.setContent(this._mainBox);
+    },
+
+    _createBarCanvas: function(initialPct, hexColor) {
+        let state = { pct: initialPct, color: hexColor };
+        let area = new St.DrawingArea({ height: 8 });
+        area.set_x_expand(true);
+        area.connect("repaint", (canvas) => {
+            let cr = canvas.get_context();
+            let [w, h] = canvas.get_surface_size();
+            cr.setSourceRGBA(0.12, 0.16, 0.24, 0.95);
+            cr.rectangle(0, 0, w, h);
+            cr.fill();
+
+            let fillW = Math.max(0, Math.min(w, w * (state.pct / 100.0)));
+            let r = parseInt(state.color.slice(1, 3), 16) / 255.0;
+            let g = parseInt(state.color.slice(3, 5), 16) / 255.0;
+            let b = parseInt(state.color.slice(5, 7), 16) / 255.0;
+            cr.setSourceRGBA(r, g, b, 0.95);
+            cr.rectangle(0, 0, fillW, h);
+            cr.fill();
+            cr.$dispose();
+        });
+        return { actor: area, state: state };
+    },
+
+    _createIoGraphCanvas: function(kname) {
+        let area = new St.DrawingArea({ height: 28 });
+        area.set_x_expand(true);
+        area.connect("repaint", (canvas) => {
+            let cr = canvas.get_context();
+            let [w, h] = canvas.get_surface_size();
+
+            cr.setSourceRGBA(0.06, 0.09, 0.15, 0.95);
+            cr.rectangle(0, 0, w, h);
+            cr.fill();
+
+            cr.setSourceRGBA(0.3, 0.4, 0.55, 0.25);
+            cr.setLineWidth(1);
+            cr.moveTo(0, h / 2);
+            cr.lineTo(w, h / 2);
+            cr.stroke();
+
+            let hist = this._diskIoHistory[kname] || [];
+            if (hist.length > 1) {
+                let maxVal = 1024 * 100;
+                for (let pt of hist) {
+                    if (pt.r > maxVal) maxVal = pt.r;
+                    if (pt.w > maxVal) maxVal = pt.w;
+                }
+                let stepX = w / (MAX_HISTORY - 1);
+
+                cr.setSourceRGBA(0.22, 0.74, 0.97, 0.95);
+                cr.setLineWidth(1.5);
+                for (let i = 0; i < hist.length; i++) {
+                    let x = i * stepX;
+                    let y = h - 2 - ((hist[i].r / maxVal) * (h - 4));
+                    if (i === 0) cr.moveTo(x, y);
+                    else cr.lineTo(x, y);
+                }
+                cr.stroke();
+
+                cr.setSourceRGBA(0.98, 0.57, 0.24, 0.95);
+                cr.setLineWidth(1.5);
+                for (let i = 0; i < hist.length; i++) {
+                    let x = i * stepX;
+                    let y = h - 2 - ((hist[i].w / maxVal) * (h - 4));
+                    if (i === 0) cr.moveTo(x, y);
+                    else cr.lineTo(x, y);
+                }
+                cr.stroke();
+            }
+            cr.$dispose();
+        });
+        return area;
+    },
+
+    _rebuildDiskCards: function() {
+        if (!this._diskCardsBox) return;
+        this._diskCardsBox.destroy_all_children();
+        this._diskCardRefs = {};
+
+        let showAll = Boolean(this.show_all_partitions);
+        let showUnmounted = Boolean(this.show_unmounted_partitions);
+        let showSpace = (this.show_disk_space_graph !== false);
+        let showIo = (this.show_disk_io_graph !== false);
+
+        let liveMounts = this._getLiveMounts();
+        let visibleCount = 0;
+
+        for (let p of this._partitions) {
+            let enabled = showAll || Boolean(this[p.key]);
+            if (!enabled) continue;
+
+            let mnt = liveMounts[p.dev] || p.mountpoint || "";
+            if (!mnt && !showUnmounted) continue;
+
+            visibleCount++;
+            let card = new St.BoxLayout({ vertical: true, style_class: "usb-disk-card" });
+
+            let titleStr = p.dev + (p.label ? " [" + p.label + "]" : "");
+            let subStr = mnt ? ("Mount: " + mnt) : ("Unmounted (" + (p.fstype || "raw") + " • " + p.size_str + ")");
+
+            // Dedicated full-width line for device & label (prevents horizontal squeeze)
+            let nameLbl = new St.Label({ text: titleStr, style_class: "usb-row-label" });
+            card.add_child(nameLbl);
+
+            // Dedicated full-width line for mountpoint
+            let subLbl = new St.Label({ text: subStr, style_class: "usb-row-sub" });
+            card.add_child(subLbl);
+
+            // Dedicated full-width line for capacity metrics (never ellipsized)
+            let spaceValLbl = makeNoEllipsizeLabel({
+                text: mnt ? "Calculating space..." : ("Capacity: " + p.size_str),
+                style_class: "usb-row-val"
+            });
+            card.add_child(spaceValLbl);
+
+            let barRef = null;
+            if (showSpace && mnt) {
+                barRef = this._createBarCanvas(0, "#60a5fa");
+                card.add_child(barRef.actor);
+            }
+
+            let ioLbl = null;
+            let ioCanvas = null;
+            if (showIo) {
+                ioLbl = makeNoEllipsizeLabel({ text: "R: 0 B/s  |  W: 0 B/s", style_class: "usb-row-sub" });
+                ioCanvas = this._createIoGraphCanvas(p.kname);
+                card.add_child(ioLbl);
+                card.add_child(ioCanvas);
+            }
+
+            this._diskCardsBox.add_child(card);
+            this._diskCardRefs[p.key] = {
+                part: p,
+                mnt: mnt,
+                spaceValLbl: spaceValLbl,
+                subLbl: subLbl,
+                barRef: barRef,
+                ioLbl: ioLbl,
+                ioCanvas: ioCanvas
+            };
+        }
+
+        if (visibleCount === 0) {
+            this._diskCardsBox.add_child(
+                new St.Label({ text: "No partitions enabled. Open Desklet Configure to select partitions.", style_class: "usb-row-sub" })
+            );
+        }
+        this._diskHeader.set_text("DISK PARTITIONS (" + visibleCount + " SHOWN)");
+    },
+
+    _getLiveMounts: function() {
+        let map = {};
+        let txt = readFileText("/proc/mounts");
+        if (!txt) return map;
+        for (let line of txt.split("\n")) {
+            let parts = line.split(" ");
+            if (parts.length >= 2 && parts[0].startsWith("/dev/")) {
+                let dev = parts[0];
+                let mnt = parts[1].replace(/\\040/g, " ");
+                if (!map[dev]) map[dev] = mnt;
+            }
+        }
+        return map;
+    },
+
+    _scheduleLoop: function() {
+        if (this._timeoutId) {
+            Mainloop.source_remove(this._timeoutId);
+            this._timeoutId = null;
+        }
+        let sec = Math.max(1, this.update_interval || 2);
+        this._timeoutId = Mainloop.timeout_add_seconds(sec, () => {
+            this._updateAll();
+            return true;
+        });
+    },
+
+    _updateAll: function() {
+        let nowMono = GLib.get_monotonic_time();
+        let dt = Math.max(0.2, (nowMono - this._lastTickTime) / 1000000.0);
+        this._lastTickTime = nowMono;
+
+        this._clockSec.visible = (this.show_clock !== false);
+        this._calSec.visible = (this.show_calendar !== false);
+        this._weatherSec.visible = (this.show_weather !== false);
+        this._cpuSec.visible = (this.show_cpu !== false);
+        this._memSec.visible = (this.show_memory !== false);
+        this._diskSec.visible = (this.show_disks !== false);
+        this._sensorSec.visible = (this.show_sensors !== false);
+        this._netSec.visible = (this.show_network !== false);
+
+        if (this._clockSec.visible) this._updateClockAndUptime();
+        if (this._calSec.visible) this._updateCalendar();
+        if (this._weatherSec.visible) this._updateWeather();
+        if (this._cpuSec.visible) this._updateCpu();
+        if (this._memSec.visible) this._updateMemory();
+        if (this._diskSec.visible) this._updateDisks(dt);
+        if (this._sensorSec.visible) this._updateSensors();
+        if (this._netSec.visible) this._updateNetwork(dt);
+    },
+
+    _updateClockAndUptime: function() {
+        let now = GLib.DateTime.new_now_local();
+        let fmt = this.use_24h ? "%H:%M:%S" : "%I:%M:%S %p";
+        this._timeLabel.set_text(now.format(fmt));
+        this._dateLabel.set_text(now.format("%A, %B %e, %Y"));
+
+        let upRaw = readFileText("/proc/uptime");
+        if (upRaw) {
+            let totalSec = Math.floor(parseFloat(upRaw.split(" ")[0]));
+            let days = Math.floor(totalSec / 86400);
+            let hrs = Math.floor((totalSec % 86400) / 3600);
+            let mins = Math.floor((totalSec % 3600) / 60);
+            this._uptimeLabel.set_text("Uptime: " + days + "d " + hrs + "h " + mins + "m");
+        }
+    },
+
+    _updateCalendar: function() {
+        let d = new Date();
+        let year = d.getFullYear();
+        let month = d.getMonth();
+        let today = d.getDate();
+        const months = [
+            "January", "February", "March", "April", "May", "June",
+            "July", "August", "September", "October", "November", "December"
+        ];
+        this._calHeader.set_text(months[month].toUpperCase() + " " + year);
+
+        let firstDay = new Date(year, month, 1).getDay();
+        let daysInMonth = new Date(year, month + 1, 0).getDate();
+
+        let lines = ["Su  Mo  Tu  We  Th  Fr  Sa"];
+        let line = "";
+        for (let i = 0; i < firstDay; i++) {
+            line += "    ";
+        }
+        for (let day = 1; day <= daysInMonth; day++) {
+            let s = (day < 10 ? " " + day : "" + day);
+            if (day === today) s = "[" + (day < 10 ? "0" + day : day) + "]";
+            else s = " " + s + " ";
+            line += s;
+            if ((firstDay + day) % 7 === 0 || day === daysInMonth) {
+                lines.push(line);
+                line = "";
+            }
+        }
+        this._calBody.set_text(lines.join("\n"));
+    },
+
+    _updateWeatherHeader: function() {
+        if (!this._weatherHeader) return;
+        let loc = (this.weather_location_label || "").trim();
+        if (loc) {
+            this._weatherHeader.set_text("5-DAY FORECAST (" + loc.toUpperCase() + ")");
+        } else {
+            this._weatherHeader.set_text("5-DAY FORECAST");
+        }
+    },
+
+    _fetchIpGeolocation: function(forceWeatherRefresh) {
+        if (this._geoInFlight) return;
+        this._geoInFlight = true;
+        this._lastGeoFetch = Math.floor(Date.now() / 1000);
+
+        const endpoints = [
+            {
+                url: "https://ipwho.is/",
+                parse: (d) => (d && d.success !== false && d.latitude !== undefined && d.longitude !== undefined)
+                    ? { lat: String(d.latitude), lon: String(d.longitude), loc: [d.city, d.region_code || d.region].filter(Boolean).join(", ") }
+                    : null
+            },
+            {
+                url: "https://ipapi.co/json/",
+                parse: (d) => (d && !d.error && d.latitude !== undefined && d.longitude !== undefined)
+                    ? { lat: String(d.latitude), lon: String(d.longitude), loc: [d.city, d.region_code || d.region].filter(Boolean).join(", ") }
+                    : null
+            }
+        ];
+
+        const tryEndpoint = (idx) => {
+            if (idx >= endpoints.length) {
+                this._geoInFlight = false;
+                if (forceWeatherRefresh) {
+                    this._lastWeatherFetch = 0;
+                    this._fetchForecastNow();
+                }
+                return;
+            }
+            try {
+                let session = new Soup.Session();
+                let msg = Soup.Message.new("GET", endpoints[idx].url);
+                session.send_and_read_async(msg, GLib.PRIORITY_DEFAULT, null, (sess, res) => {
+                    try {
+                        let bytes = sess.send_and_read_finish(res);
+                        let parsed = JSON.parse(ByteArray.toString(bytes.get_data()));
+                        let geo = endpoints[idx].parse(parsed);
+                        if (geo) {
+                            this._geoInFlight = false;
+                            this.weather_lat = geo.lat;
+                            this.weather_lon = geo.lon;
+                            if (geo.loc) {
+                                this.weather_location_label = geo.loc;
+                            }
+                            this._updateWeatherHeader();
+                            this._lastWeatherFetch = 0;
+                            this._fetchForecastNow();
+                            return;
+                        }
+                    } catch (e) {}
+                    tryEndpoint(idx + 1);
+                });
+            } catch (e) {
+                tryEndpoint(idx + 1);
+            }
+        };
+
+        tryEndpoint(0);
+    },
+
+    _updateWeather: function() {
+        let nowSec = Math.floor(Date.now() / 1000);
+
+        if (this.weather_auto_geo && (nowSec - this._lastGeoFetch) >= 21600) {
+            this._fetchIpGeolocation(true);
+            return;
+        }
+
+        let latRaw = (this.weather_lat || "39.2667").trim();
+        let lonRaw = (this.weather_lon || "-81.5615").trim();
+        let unit = (this.weather_unit === "celsius") ? "celsius" : "fahrenheit";
+        let coordsKey = latRaw + "," + lonRaw;
+
+        if (
+            this._weatherData &&
+            this._lastWeatherUnit === unit &&
+            this._lastWeatherCoords === coordsKey &&
+            (nowSec - this._lastWeatherFetch) < 1800
+        ) {
+            return;
+        }
+        this._fetchForecastNow();
+    },
+
+    _fetchForecastNow: function() {
+        let nowSec = Math.floor(Date.now() / 1000);
+        let latRaw = (this.weather_lat || "39.2667").trim();
+        let lonRaw = (this.weather_lon || "-81.5615").trim();
+        let unit = (this.weather_unit === "celsius") ? "celsius" : "fahrenheit";
+
+        this._lastWeatherFetch = nowSec;
+        this._lastWeatherUnit = unit;
+        this._lastWeatherCoords = latRaw + "," + lonRaw;
+
+        let lat = encodeURIComponent(latRaw);
+        let lon = encodeURIComponent(lonRaw);
+        let url = "https://api.open-meteo.com/v1/forecast?latitude=" + lat +
+                  "&longitude=" + lon +
+                  "&daily=weathercode,temperature_2m_max,temperature_2m_min&temperature_unit=" +
+                  unit + "&timezone=auto&forecast_days=5";
+
+        try {
+            let session = new Soup.Session();
+            let msg = Soup.Message.new("GET", url);
+            session.send_and_read_async(msg, GLib.PRIORITY_DEFAULT, null, (sess, res) => {
+                try {
+                    let bytes = sess.send_and_read_finish(res);
+                    let jsonStr = ByteArray.toString(bytes.get_data());
+                    let parsed = JSON.parse(jsonStr);
+                    if (parsed && parsed.daily) {
+                        this._weatherData = parsed.daily;
+                        this._renderWeather(unit);
+                    }
+                } catch (e) {}
+            });
+        } catch (e) {}
+    },
+
+    _weatherCodeText: function(code) {
+        if (code === 0) return "Clear";
+        if (code <= 3) return "Partly Cloudy";
+        if (code <= 48) return "Fog";
+        if (code <= 67) return "Rain";
+        if (code <= 77) return "Snow";
+        if (code <= 82) return "Showers";
+        if (code >= 95) return "Thunderstorm";
+        return "Cloudy";
+    },
+
+    _renderWeather: function(unit) {
+        if (!this._weatherData || !this._weatherBox) return;
+        this._weatherBox.destroy_all_children();
+        let sym = (unit === "celsius") ? "°C" : "°F";
+        let times = this._weatherData.time || [];
+        let maxs = this._weatherData.temperature_2m_max || [];
+        let mins = this._weatherData.temperature_2m_min || [];
+        let codes = this._weatherData.weathercode || [];
+
+        for (let i = 0; i < times.length; i++) {
+            let row = new St.BoxLayout({ vertical: false, style_class: "usb-weather-row" });
+            let dLbl = new St.Label({ text: times[i].slice(5) + "  " + this._weatherCodeText(codes[i]), style_class: "usb-row-label" });
+            dLbl.set_x_expand(true);
+            let tLbl = makeNoEllipsizeLabel({
+                text: Math.round(maxs[i]) + sym + " / " + Math.round(mins[i]) + sym,
+                style_class: "usb-row-val"
+            });
+            row.add_child(dLbl);
+            row.add_child(tLbl);
+            this._weatherBox.add_child(row);
+        }
+    },
+
+    _updateCpu: function() {
+        let statTxt = readFileText("/proc/stat");
+        if (!statTxt) return;
+        let curr = {};
+        for (let line of statTxt.split("\n")) {
+            if (line.startsWith("cpu")) {
+                let parts = line.trim().split(/\s+/);
+                let name = parts[0];
+                let nums = parts.slice(1).map(Number);
+                let idle = nums[3] + (nums[4] || 0);
+                let total = nums.reduce((a, b) => a + b, 0);
+                curr[name] = { idle: idle, total: total };
+            }
+        }
+        if (this._prevCpu) {
+            this._cpuCoresBox.destroy_all_children();
+            let keys = Object.keys(curr);
+            for (let k of keys) {
+                if (!this._prevCpu[k]) continue;
+                let dTotal = curr[k].total - this._prevCpu[k].total;
+                let dIdle = curr[k].idle - this._prevCpu[k].idle;
+                let pct = dTotal > 0 ? ((dTotal - dIdle) / dTotal) * 100.0 : 0;
+                if (k === "cpu") {
+                    this._cpuHeader.set_text("CPU USAGE (" + pct.toFixed(1) + "%)");
+                } else {
+                    let row = new St.BoxLayout({ vertical: false });
+                    let lbl = makeNoEllipsizeLabel({ text: k.toUpperCase() + ": " + pct.toFixed(0) + "% ", style_class: "usb-row-sub" });
+                    lbl.set_style("width: 72px;");
+                    let bar = this._createBarCanvas(pct, "#34d399");
+                    row.add_child(lbl);
+                    row.add_child(bar.actor);
+                    this._cpuCoresBox.add_child(row);
+                    bar.actor.queue_repaint();
+                }
+            }
+        }
+        this._prevCpu = curr;
+    },
+
+    _updateMemory: function() {
+        let memTxt = readFileText("/proc/meminfo");
+        if (!memTxt) return;
+        let info = {};
+        for (let line of memTxt.split("\n")) {
+            let m = line.match(/^(\w+):\s+(\d+)/);
+            if (m) info[m[1]] = parseInt(m[2], 10) * 1024;
+        }
+        let total = info["MemTotal"] || 1;
+        let avail = info["MemAvailable"] || 0;
+        let used = total - avail;
+        let pct = (used / total) * 100.0;
+        this._memLabel.set_text("RAM: " + formatBytes(used) + " / " + formatBytes(total) + " (" + pct.toFixed(0) + "%)");
+        this._memBar.state.pct = pct;
+        this._memBar.actor.queue_repaint();
+
+        let sTotal = info["SwapTotal"] || 0;
+        let sFree = info["SwapFree"] || 0;
+        let sUsed = sTotal - sFree;
+        this._swapLabel.set_text("Swap: " + formatBytes(sUsed) + " / " + formatBytes(sTotal));
+    },
+
+    _readDiskStats: function() {
+        let txt = readFileText("/proc/diskstats");
+        let stats = {};
+        if (!txt) return stats;
+        for (let line of txt.split("\n")) {
+            let parts = line.trim().split(/\s+/);
+            if (parts.length >= 14) {
+                let name = parts[2];
+                let sectorsRead = parseInt(parts[5], 10) || 0;
+                let sectorsWritten = parseInt(parts[9], 10) || 0;
+                stats[name] = {
+                    readBytes: sectorsRead * 512,
+                    writeBytes: sectorsWritten * 512
+                };
+            }
+        }
+        return stats;
+    },
+
+    _updateDisks: function(dt) {
+        let currStats = this._readDiskStats();
+        let liveMounts = this._getLiveMounts();
+
+        for (let p of this._partitions) {
+            let kname = p.kname;
+            let st = currStats[kname];
+            let prev = this._prevDiskStats[kname];
+            let rRate = 0;
+            let wRate = 0;
+
+            if (st && prev) {
+                rRate = Math.max(0, (st.readBytes - prev.readBytes) / dt);
+                wRate = Math.max(0, (st.writeBytes - prev.writeBytes) / dt);
+            }
+            if (st) {
+                this._prevDiskStats[kname] = st;
+            }
+
+            if (!this._diskIoHistory[kname]) this._diskIoHistory[kname] = [];
+            this._diskIoHistory[kname].push({ r: rRate, w: wRate });
+            if (this._diskIoHistory[kname].length > MAX_HISTORY) {
+                this._diskIoHistory[kname].shift();
+            }
+
+            let ref = this._diskCardRefs[p.key];
+            if (!ref) continue;
+
+            let mnt = liveMounts[p.dev] || ref.mnt || "";
+            if (mnt) {
+                try {
+                    let file = Gio.File.new_for_path(mnt);
+                    let info = file.query_filesystem_info("filesystem::size,filesystem::free", null);
+                    let total = info.get_attribute_uint64("filesystem::size");
+                    let free = info.get_attribute_uint64("filesystem::free");
+                    let used = Math.max(0, total - free);
+                    let pct = total > 0 ? (used / total) * 100.0 : 0;
+
+                    ref.subLbl.set_text("Mount: " + mnt);
+                    ref.spaceValLbl.set_text(
+                        formatBytes(used) + " / " + formatBytes(total) +
+                        " (" + pct.toFixed(0) + "%) • Free: " + formatBytes(free)
+                    );
+                    if (ref.barRef) {
+                        ref.barRef.state.pct = pct;
+                        ref.barRef.state.color = pct > 90 ? "#f87171" : (pct > 75 ? "#fbbf24" : "#60a5fa");
+                        ref.barRef.actor.queue_repaint();
+                    }
+                } catch (e) {}
+            }
+
+            if (ref.ioLbl) {
+                ref.ioLbl.set_text("R: " + formatRate(rRate) + "  |  W: " + formatRate(wRate));
+            }
+            if (ref.ioCanvas) {
+                ref.ioCanvas.queue_repaint();
+            }
+        }
+    },
+
+    _updateSensors: function() {
+        this._sensorBox.destroy_all_children();
+        let shown = 0;
+        let useFahrenheit = (this.sensor_unit === "fahrenheit");
+
+        for (let s of this._sensors) {
+            if (this[s.key] === false) continue;
+            let raw = readFileText(s.path);
+            if (!raw) continue;
+            let milli = parseInt(raw.trim(), 10);
+            if (isNaN(milli)) continue;
+            let degC = milli / 1000.0;
+            let disp = useFahrenheit
+                ? ((degC * 9.0 / 5.0) + 32.0).toFixed(1) + " °F"
+                : degC.toFixed(1) + " °C";
+
+            let row = new St.BoxLayout({ vertical: false });
+            let lbl = new St.Label({ text: s.label, style_class: "usb-row-label" });
+            lbl.set_x_expand(true);
+            let val = makeNoEllipsizeLabel({ text: disp, style_class: "usb-row-val" });
+            row.add_child(lbl);
+            row.add_child(val);
+            this._sensorBox.add_child(row);
+            shown++;
+        }
+        if (shown === 0) {
+            this._sensorBox.add_child(new St.Label({ text: "No active sensors selected.", style_class: "usb-row-sub" }));
+        }
+    },
+
+    _updateNetwork: function(dt) {
+        let netTxt = readFileText("/proc/net/dev");
+        if (!netTxt) return;
+        let targetIface = (this.net_interface || "auto").trim();
+        let rxBytes = 0;
+        let txBytes = 0;
+        let activeName = targetIface;
+
+        for (let line of netTxt.split("\n")) {
+            if (!line.includes(":")) continue;
+            let [ifacePart, dataPart] = line.split(":");
+            let iface = ifacePart.trim();
+            if (iface === "lo") continue;
+            let fields = dataPart.trim().split(/\s+/).map(Number);
+            if (targetIface === "auto") {
+                rxBytes += fields[0] || 0;
+                txBytes += fields[8] || 0;
+                activeName = "ALL";
+            } else if (iface === targetIface) {
+                rxBytes = fields[0] || 0;
+                txBytes = fields[8] || 0;
+                break;
+            }
+        }
+
+        if (this._prevNet) {
+            let rxRate = Math.max(0, (rxBytes - this._prevNet.rx) / dt);
+            let txRate = Math.max(0, (txBytes - this._prevNet.tx) / dt);
+            this._netHeader.set_text("NETWORK (" + activeName + ")");
+            this._netSpeedLabel.set_text("Down: " + formatRate(rxRate) + "  |  Up: " + formatRate(txRate));
+            this._netTotalLabel.set_text("Total RX: " + formatBytes(rxBytes) + "  |  TX: " + formatBytes(txBytes));
+        }
+        this._prevNet = { rx: rxBytes, tx: txBytes };
+    },
+
+    on_desklet_removed: function() {
+        if (this._timeoutId) {
+            Mainloop.source_remove(this._timeoutId);
+            this._timeoutId = null;
+        }
+    }
+};
+
+function main(metadata, deskletId) {
+    return new UnifiedSidebarDesklet(metadata, deskletId);
+}
+EOF
+
+# ------------------------------------------------------------------------------
+# 5. Reload Cinnamon Desklet Automatically
+# ------------------------------------------------------------------------------
+echo "[5/5] Reloading Unified System Sidebar desklet in Cinnamon..."
+if command -v dbus-send >/dev/null 2>&1; then
+    dbus-send --session --dest=org.Cinnamon --type=method_call \
+        /org/Cinnamon org.Cinnamon.ReloadXlet \
+        string:"$UUID" string:"DESKLET" >/dev/null 2>&1 || true
+fi
+
+echo "============================================================"
+echo " Installation complete (v1.7.1)!"
+echo " Disk space text truncation fixed on opacity/width updates."
+echo "============================================================"

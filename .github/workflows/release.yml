@@ -1,0 +1,89 @@
+name: Build & Publish Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag name (e.g., v1.7.1)'
+        required: true
+        default: 'v1.7.1'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Package & Publish Release Archive
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Determine release tag
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "archive=unified-sidebar-${TAG}.tar.gz" >> "$GITHUB_OUTPUT"
+
+      - name: Validate scripts before packaging
+        run: |
+          shopt -s nullglob
+          scripts=( *.sh )
+          if [ ${#scripts[@]} -eq 0 ]; then
+            echo "Error: No .sh files found in repository root."
+            exit 1
+          fi
+          shellcheck -x "${scripts[@]}"
+          for s in "${scripts[@]}"; do
+            bash -n "$s"
+          done
+
+      - name: Build versioned .tar.gz release archive and SHA256 checksum
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          PKG_DIR="unified-sidebar-${TAG}"
+          ARCHIVE="unified-sidebar-${TAG}.tar.gz"
+
+          mkdir -p "dist/${PKG_DIR}"
+
+          # Copy installer and uninstaller scripts
+          shopt -s nullglob
+          for f in install_unified_sidebar*.sh uninstall_unified_sidebar*.sh; do
+            cp "$f" "dist/${PKG_DIR}/"
+            chmod +x "dist/${PKG_DIR}/$(basename "$f")"
+          done
+
+          # Copy documentation and license if present
+          for doc in README.md LICENSE CHANGELOG.md; do
+            if [ -f "$doc" ]; then
+              cp "$doc" "dist/${PKG_DIR}/"
+            fi
+          done
+
+          tar -czf "dist/${ARCHIVE}" -C dist "${PKG_DIR}"
+          (
+            cd dist
+            sha256sum "${ARCHIVE}" > "${ARCHIVE}.sha256"
+          )
+
+          echo "Created release artifacts:"
+          ls -lh dist/
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Unified System Sidebar ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            dist/${{ steps.meta.outputs.archive }}
+            dist/${{ steps.meta.outputs.archive }}.sha256

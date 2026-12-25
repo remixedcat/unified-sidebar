@@ -1,0 +1,36 @@
+# Auto-generated machine-specific hardware & schema files
+partitions.json
+sensors.json
+settings-schema.json
+
+# Cinnamon spice config backups & runtime caches
+*.json.bak
+.cinnamon/
+spices-cache/
+
+# Release packaging & build artifacts
+dist/
+build/
+*.tar.gz
+*.sha256
+
+# Python bytecode & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+
+# Editors, IDEs & OS metadata
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# Cinnamon / X11 debug logs & temp directories
+.xsession-errors*
+tmp/
+temp/

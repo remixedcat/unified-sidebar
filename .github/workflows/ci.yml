@@ -1,0 +1,87 @@
+name: CI Validation
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  lint-and-validate:
+    name: ShellCheck & Embedded Code Validation
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run ShellCheck on Bash scripts
+        run: |
+          shopt -s nullglob
+          scripts=( *.sh scripts/*.sh )
+          if [ ${#scripts[@]} -eq 0 ]; then
+            echo "No .sh files found."
+            exit 1
+          fi
+          shellcheck -x "${scripts[@]}"
+
+      - name: Validate Python syntax and installer dry-run output
+        run: |
+          python3 - << 'PYEOF'
+          import ast
+          import glob
+          import json
+          import os
+          import re
+          import subprocess
+          import tempfile
+
+          sh_files = sorted(glob.glob("*.sh") + glob.glob("scripts/*.sh"))
+          assert sh_files, "No shell scripts found to validate."
+
+          for sh_file in sh_files:
+              print(f"Checking shell script: {sh_file}")
+              subprocess.run(["bash", "-n", sh_file], check=True)
+
+              with open(sh_file, "r", encoding="utf-8") as f:
+                  content = f.read()
+
+              # Extract and AST-compile any inline python3 heredocs
+              py_blocks = re.findall(r"python3\s+-\s+<<\s*'PYEOF'\n(.*?)\nPYEOF", content, flags=re.DOTALL)
+              for idx, block in enumerate(py_blocks, start=1):
+                  ast.parse(block, filename=f"{sh_file}:py_block_{idx}")
+                  print(f"  [OK] Python heredoc #{idx} syntax valid")
+
+          # Run installer in an isolated temporary HOME to verify generated JSON/JS files
+          installers = sorted(glob.glob("install_unified_sidebar*.sh"))
+          if installers:
+              latest_installer = installers[-1]
+              print(f"Running dry-run installation test with {latest_installer}...")
+              with tempfile.TemporaryDirectory() as tmp_home:
+                  env = os.environ.copy()
+                  env["HOME"] = tmp_home
+                  subprocess.run(["bash", latest_installer], env=env, check=True)
+
+                  desklet_dir = os.path.join(
+                      tmp_home, ".local", "share", "cinnamon", "desklets", "unified-sidebar@remixedcat"
+                  )
+                  expected_files = [
+                      "metadata.json",
+                      "settings-schema.json",
+                      "partitions.json",
+                      "sensors.json",
+                      "stylesheet.css",
+                      "desklet.js",
+                  ]
+                  for fname in expected_files:
+                      fpath = os.path.join(desklet_dir, fname)
+                      assert os.path.isfile(fpath), f"Missing generated file: {fpath}"
+                      if fname.endswith(".json"):
+                          with open(fpath, "r", encoding="utf-8") as jf:
+                              json.load(jf)
+                          print(f"  [OK] Valid JSON: {fname}")
+                      else:
+                          assert os.path.getsize(fpath) > 0, f"Empty file: {fpath}"
+                          print(f"  [OK] Generated: {fname}")
+          PYEOF
