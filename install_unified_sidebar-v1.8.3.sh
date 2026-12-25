@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Unified System Sidebar Cinnamon Desklet Installer (v1.8.1)
+# Unified System Sidebar Cinnamon Desklet Installer (v1.8.3)
 # UUID: unified-sidebar@remixedcat
-# New in v1.8.1:
-#   - Custom color palettes (selectable in settings)
-#     * Default Dark, Ocean Blue, Forest Green, Purple Night, Crimson, Amber, Pink, Turquoise, Monochrome
-#   - Dynamic application of palette colors to backgrounds, text, bars, and graphs
+# New in v1.8.3:
+#   - Disk usage bars and I/O graphs now fully follow the selected palette (no forced orange)
+#   - Full theme consistency for borders, backgrounds, labels, bars, and graphs
+# Previous features retained
 # Previous features retained (disk truncation fixes, IP geo, independent units, etc.)
 # ==============================================================================
 
@@ -16,7 +16,7 @@ DESKLET_DIR="$HOME/.local/share/cinnamon/desklets/$UUID"
 ICON_DIR="$DESKLET_DIR/icons"
 
 echo "============================================================"
-echo " Installing Unified System Sidebar Desklet (v1.8.1)"
+echo " Installing Unified System Sidebar Desklet (v1.8.3)"
 echo " Target: $DESKLET_DIR"
 echo "============================================================"
 
@@ -81,7 +81,7 @@ metadata = {
     "uuid": uuid,
     "name": "Unified System Sidebar",
     "description": "All-in-one dark sidebar with clock, native JS calendar, 5-day weather with automatic IP geolocation, CPU/RAM, temperature sensors with independent units, network stats, live Cairo graphs for all disk partitions, and selectable color palettes.",
-    "version": "1.8.1",
+    "version": "1.8.3",
     "prevent-decorations": True
 }
 with open(os.path.join(desklet_dir, "metadata.json"), "w", encoding="utf-8") as f:
@@ -445,14 +445,14 @@ echo "[3/5] Writing stylesheet.css..."
 
 cat << 'EOF' > "$DESKLET_DIR/stylesheet.css"
 .usb-container {
-    border: 1px solid rgba(148, 163, 184, 0.25);
+    border: 1px solid transparent;
     border-radius: 12px;
     padding: 14px;
     font-family: "Ubuntu", "Noto Sans", sans-serif;
 }
 
 .usb-section {
-    border: 1px solid rgba(71, 85, 105, 0.35);
+    border: 1px solid transparent;
     border-radius: 8px;
     padding: 10px;
     margin-bottom: 10px;
@@ -504,7 +504,7 @@ cat << 'EOF' > "$DESKLET_DIR/stylesheet.css"
 }
 
 .usb-disk-card {
-    border: 1px solid rgba(51, 65, 85, 0.5);
+    border: 1px solid transparent;
     border-radius: 6px;
     padding: 7px;
     margin-bottom: 6px;
@@ -555,7 +555,7 @@ const PALETTES = {
         warn: "#fbbf24",
         crit: "#f87171",
         graph_read: [0.22, 0.74, 0.97],
-        graph_write: [0.98, 0.57, 0.24],
+        graph_write: [0.38, 0.65, 0.98],
         bar_bg: [0.12, 0.16, 0.24]
     },
     ocean: {
@@ -574,7 +574,7 @@ const PALETTES = {
         warn: "#ffd166",
         crit: "#ef476f",
         graph_read: [0.28, 0.76, 0.90],
-        graph_write: [1.0, 0.84, 0.40],
+        graph_write: [0.40, 0.85, 0.95],
         bar_bg: [0.08, 0.18, 0.32]
     },
     forest: {
@@ -593,7 +593,7 @@ const PALETTES = {
         warn: "#fbbf24",
         crit: "#f87171",
         graph_read: [0.20, 0.83, 0.60],
-        graph_write: [0.98, 0.57, 0.24],
+        graph_write: [0.20, 0.70, 0.45],
         bar_bg: [0.10, 0.22, 0.16]
     },
     purple: {
@@ -612,7 +612,7 @@ const PALETTES = {
         warn: "#fbbf24",
         crit: "#f87171",
         graph_read: [0.65, 0.55, 0.98],
-        graph_write: [0.98, 0.57, 0.24],
+        graph_write: [0.75, 0.55, 0.95],
         bar_bg: [0.18, 0.12, 0.28]
     },
     crimson: {
@@ -631,7 +631,7 @@ const PALETTES = {
         warn: "#fbbf24",
         crit: "#991b1b",
         graph_read: [0.98, 0.45, 0.45],
-        graph_write: [0.98, 0.70, 0.30],
+        graph_write: [0.95, 0.45, 0.50],
         bar_bg: [0.25, 0.10, 0.12]
     },
     amber: {
@@ -650,7 +650,7 @@ const PALETTES = {
         warn: "#f97316",
         crit: "#ef4444",
         graph_read: [0.98, 0.75, 0.25],
-        graph_write: [0.98, 0.50, 0.20],
+        graph_write: [0.95, 0.65, 0.25],
         bar_bg: [0.22, 0.18, 0.08]
     },
     pink: {
@@ -669,7 +669,7 @@ const PALETTES = {
         warn: "#fbbf24",
         crit: "#f43f5e",
         graph_read: [0.96, 0.45, 0.71],
-        graph_write: [0.98, 0.65, 0.35],
+        graph_write: [0.95, 0.45, 0.70],
         bar_bg: [0.28, 0.12, 0.20]
     },
     turquoise: {
@@ -688,7 +688,7 @@ const PALETTES = {
         warn: "#fbbf24",
         crit: "#f87171",
         graph_read: [0.18, 0.83, 0.75],
-        graph_write: [0.98, 0.60, 0.30],
+        graph_write: [0.25, 0.80, 0.75],
         bar_bg: [0.08, 0.22, 0.24]
     },
     mono: {
@@ -858,13 +858,15 @@ UnifiedSidebarDesklet.prototype = {
         let w = this.sidebar_width || 320;
 
         let bg = pal.bg.replace("{OP}", op.toFixed(2));
-        this._mainBox.set_style("width: " + w + "px; background-color: " + bg + "; color: " + pal.text + ";");
+        // Derive a border color from title with transparency for theme consistency
+        let borderCol = pal.title + "40";  // ~25% opacity approximation via hex if supported, or use rgba
+        this._mainBox.set_style("width: " + w + "px; background-color: " + bg + "; color: " + pal.text + "; border: 1px solid " + pal.title + "33;");
 
-        // Apply to sections
+        // Apply to sections with matching borders
         let sections = [this._clockSec, this._calSec, this._weatherSec, this._cpuSec, this._memSec, this._diskSec, this._sensorSec, this._netSec];
         for (let sec of sections) {
             if (sec) {
-                sec.set_style("background-color: " + pal.section_bg + ";");
+                sec.set_style("background-color: " + pal.section_bg + "; border: 1px solid " + pal.title + "22;");
             }
         }
 
@@ -918,6 +920,13 @@ UnifiedSidebarDesklet.prototype = {
                 if (ref.ioCanvas) ref.ioCanvas.queue_repaint();
             }
         }
+
+        // Force full refresh of dynamic content so all text/elements pick up new colors immediately
+        if (this._weatherData) this._renderWeather(this._lastWeatherUnit || "fahrenheit");
+        this._updateSensors();
+        this._updateCpu();
+        this._rebuildDiskCards();
+        this._updateDisks(1.0);
 
         if (this._mainBox.queue_relayout) this._mainBox.queue_relayout();
     },
@@ -1019,11 +1028,7 @@ UnifiedSidebarDesklet.prototype = {
 
             let fillW = Math.max(0, Math.min(w, w * (state.pct / 100.0)));
             let col = pal[state.colorKey] || pal.disk;
-            // Override for high usage on disk bars
-            if (state.colorKey === "disk") {
-                if (state.pct > 90) col = pal.crit;
-                else if (state.pct > 75) col = pal.warn;
-            }
+            // Always use the palette color for bars (no forced orange/warn override)
             let rgb = hexToRgb(col);
             cr.setSourceRGBA(rgb[0], rgb[1], rgb[2], 0.95);
             cr.rectangle(0, 0, fillW, h);
@@ -1041,11 +1046,14 @@ UnifiedSidebarDesklet.prototype = {
             let [w, h] = canvas.get_surface_size();
             let pal = this._currentPalette || PALETTES.default;
 
-            cr.setSourceRGBA(0.06, 0.09, 0.15, 0.95);
+            let bg = pal.bar_bg || [0.06, 0.09, 0.15];
+            cr.setSourceRGBA(bg[0], bg[1], bg[2], 0.95);
             cr.rectangle(0, 0, w, h);
             cr.fill();
 
-            cr.setSourceRGBA(0.3, 0.4, 0.55, 0.25);
+            // Midline using a subtle palette-derived color
+            let mid = pal.graph_read || [0.3, 0.4, 0.55];
+            cr.setSourceRGBA(mid[0], mid[1], mid[2], 0.25);
             cr.setLineWidth(1);
             cr.moveTo(0, h / 2);
             cr.lineTo(w, h / 2);
@@ -1110,7 +1118,7 @@ UnifiedSidebarDesklet.prototype = {
 
             visibleCount++;
             let card = new St.BoxLayout({ vertical: true, style_class: "usb-disk-card" });
-            card.set_style("background-color: " + pal.card_bg + ";");
+            card.set_style("background-color: " + pal.card_bg + "; border: 1px solid " + pal.title + "22;");
 
             let titleStr = p.dev + (p.label ? " [" + p.label + "]" : "");
             let subStr = mnt ? ("Mount: " + mnt) : ("Unmounted (" + (p.fstype || "raw") + " • " + p.size_str + ")");
@@ -1666,6 +1674,7 @@ if command -v dbus-send >/dev/null 2>&1; then
 fi
 
 echo "============================================================"
-echo " Installation complete (v1.8.1)!"
-echo " Color palettes added. Open Desklet Configure > Appearance to select one."
+echo " Installation complete (v1.8.3)!"
+echo " Disk bars and graphs now match the selected palette (no more forced orange)."
+echo " Open Desklet Configure > Appearance to select a theme."
 echo "============================================================"
