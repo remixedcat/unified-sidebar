@@ -55,8 +55,8 @@ An all-in-one, dark-themed native Cinnamon desklet for Linux Mint that displays 
 
 1. Make the installer script executable and run it:
    ```bash
-   chmod +x install_unified_sidebar-v10.sh
-   ./install_unified_sidebar-v10.sh
+   chmod +x install_unified_sidebar-v1.8.1.sh
+   ./install_unified_sidebar-v1.8.1.sh
    ```
    The installer automatically:
    * Creates `~/.local/share/cinnamon/desklets/unified-sidebar@remixedcat/`
@@ -69,7 +69,7 @@ An all-in-one, dark-themed native Cinnamon desklet for Linux Mint that displays 
    * Select **Unified System Sidebar** and click the **`+`** button at the bottom.
    * Drag the desklet to your preferred edge of the screen.
 
-> **Tip:** If you add or repartition drives later, re-run `./install_unified_sidebar-v10.sh` to refresh the detected partition list in the configuration menu.
+> **Tip:** If you add or repartition drives later, re-run `./install_unified_sidebar-v1.8.1.sh` to refresh the detected partition list in the configuration menu.
 
 ---
 
