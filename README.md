@@ -15,7 +15,6 @@ An all-in-one, dark-themed native Cinnamon desklet for Linux Mint that displays 
 | :---: | :---: | :---: |
 | ![Full Sidebar Preview](screenshots/sidebar-full.png) | ![Disk Partitions & Graphs](screenshots/disk-partitions.png) | ![Settings Window](screenshots/settings-dialog.png) |
 
-> *Replace the placeholder paths inside `screenshots/` with your own desktop captures.*
 
 ---
 
