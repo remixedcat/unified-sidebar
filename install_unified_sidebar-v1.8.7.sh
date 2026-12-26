@@ -1,8 +1,16 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Unified System Sidebar Cinnamon Desklet Installer (v1.8.4)
+# Unified System Sidebar Cinnamon Desklet Installer (v1.8.7)
 # UUID: unified-sidebar@remixedcat
-# New in v1.8.4:
+# New in v1.8.7:
+#   - CPU bars are slightly rounded and more compact vertically (matching memory bar style)
+# New in v1.8.6:
+#   - CPU core labels and percentages sit to the left of the bars
+#   - Slightly larger CPU core text and tighter spacing between cores
+# New in v1.8.5:
+#   - CPU core bars now match memory bar style (full-width bars under labels)
+#   - Text scale setting (0.7x–1.6x) that updates live
+#   - Configurable columns, live palette/opacity/width updates
 #   - Configurable number of columns (1-3) for the sidebar layout
 #   - Sections are distributed across columns for better horizontal space use
 #   - Column count changes now apply live (no Cinnamon reload required)
@@ -18,7 +26,7 @@ DESKLET_DIR="$HOME/.local/share/cinnamon/desklets/$UUID"
 ICON_DIR="$DESKLET_DIR/icons"
 
 echo "============================================================"
-echo " Installing Unified System Sidebar Desklet (v1.8.4)"
+echo " Installing Unified System Sidebar Desklet (v1.8.7)"
 echo " Target: $DESKLET_DIR"
 echo "============================================================"
 
@@ -83,7 +91,7 @@ metadata = {
     "uuid": uuid,
     "name": "Unified System Sidebar",
     "description": "All-in-one dark sidebar with clock, native JS calendar, 5-day weather with automatic IP geolocation, CPU/RAM, temperature sensors with independent units, network stats, live Cairo graphs for all disk partitions, selectable color palettes, and configurable columns.",
-    "version": "1.8.4",
+    "version": "1.8.7",
     "prevent-decorations": True
 }
 with open(os.path.join(desklet_dir, "metadata.json"), "w", encoding="utf-8") as f:
@@ -1071,7 +1079,7 @@ UnifiedSidebarDesklet.prototype = {
         this._cpuHeader = new St.Label({ text: "CPU USAGE", style_class: "usb-section-title" });
         if (this._cpuHeader.clutter_text) this._cpuHeader.clutter_text.set_ellipsize(Pango.EllipsizeMode.END);
         this._cpuSec.add_child(this._cpuHeader);
-        this._cpuCoresBox = new St.BoxLayout({ vertical: true });
+        this._cpuCoresBox = new St.BoxLayout({ vertical: true, style: "spacing: 2px;" });
         this._cpuSec.add_child(this._cpuCoresBox);
 
         // 5. Memory & Swap
@@ -1114,27 +1122,41 @@ UnifiedSidebarDesklet.prototype = {
         this.setContent(this._mainBox);
     },
 
-    _createBarCanvas: function(initialPct, colorKey) {
+    _createBarCanvas: function(initialPct, colorKey, barHeight) {
         let state = { pct: initialPct, colorKey: colorKey };
-        let area = new St.DrawingArea({ height: 8 });
+        let hgt = barHeight || 8;
+        let area = new St.DrawingArea({ height: hgt });
         area.set_x_expand(true);
         area.connect("repaint", (canvas) => {
             let cr = canvas.get_context();
             let [w, h] = canvas.get_surface_size();
             let pal = this._currentPalette || PALETTES.default;
             let bg = pal.bar_bg;
+            let radius = Math.min(h / 2, 3);
+
+            let roundRect = (x, y, rw, rh, r) => {
+                if (rw <= 0 || rh <= 0) return;
+                r = Math.min(r, rw / 2, rh / 2);
+                cr.newPath();
+                cr.arc(x + r, y + r, r, Math.PI, 1.5 * Math.PI);
+                cr.arc(x + rw - r, y + r, r, 1.5 * Math.PI, 0);
+                cr.arc(x + rw - r, y + rh - r, r, 0, 0.5 * Math.PI);
+                cr.arc(x + r, y + rh - r, r, 0.5 * Math.PI, Math.PI);
+                cr.closePath();
+            };
 
             cr.setSourceRGBA(bg[0], bg[1], bg[2], 0.95);
-            cr.rectangle(0, 0, w, h);
+            roundRect(0, 0, w, h, radius);
             cr.fill();
 
             let fillW = Math.max(0, Math.min(w, w * (state.pct / 100.0)));
-            let col = pal[state.colorKey] || pal.disk;
-            // Always use the palette color for bars (no forced orange/warn override)
-            let rgb = hexToRgb(col);
-            cr.setSourceRGBA(rgb[0], rgb[1], rgb[2], 0.95);
-            cr.rectangle(0, 0, fillW, h);
-            cr.fill();
+            if (fillW > 0) {
+                let col = pal[state.colorKey] || pal.disk;
+                let rgb = hexToRgb(col);
+                cr.setSourceRGBA(rgb[0], rgb[1], rgb[2], 0.95);
+                roundRect(0, 0, fillW, h, radius);
+                cr.fill();
+            }
             cr.$dispose();
         });
         return { actor: area, state: state };
@@ -1576,11 +1598,11 @@ UnifiedSidebarDesklet.prototype = {
                     let scale = (this.text_scale !== undefined) ? this.text_scale : 1.0;
                     this._cpuHeader.set_style("color: " + pal.title + "; font-size: " + Math.round(11 * scale) + "px; font-weight: bold;");
                 } else {
-                    let row = new St.BoxLayout({ vertical: false });
-                    let lbl = makeNoEllipsizeLabel({ text: k.toUpperCase() + ": " + pct.toFixed(0) + "% ", style_class: "usb-row-sub" });
+                    let row = new St.BoxLayout({ vertical: false, style: "padding: 1px 0;" });
+                    let lbl = makeNoEllipsizeLabel({ text: k.toUpperCase() + ": " + pct.toFixed(0) + "%", style_class: "usb-row-sub" });
                     let scale = (this.text_scale !== undefined) ? this.text_scale : 1.0;
-                    lbl.set_style("width: 72px; color: " + pal.text_sub + "; font-size: " + Math.round(10 * scale) + "px;");
-                    let bar = this._createBarCanvas(pct, "cpu");
+                    lbl.set_style("width: 78px; color: " + pal.text_sub + "; font-size: " + Math.round(12 * scale) + "px; margin-right: 6px;");
+                    let bar = this._createBarCanvas(pct, "cpu", 5);
                     row.add_child(lbl);
                     row.add_child(bar.actor);
                     this._cpuCoresBox.add_child(row);
@@ -1787,7 +1809,7 @@ if command -v dbus-send >/dev/null 2>&1; then
 fi
 
 echo "============================================================"
-echo " Installation complete (v1.8.4)!"
+echo " Installation complete (v1.8.7)!"
 echo " Configurable columns, live palette/opacity/width, and text scale added."
 echo " Open Desklet Configure > Appearance to adjust."
 echo "============================================================"
