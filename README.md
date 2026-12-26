@@ -13,7 +13,7 @@ An all-in-one, themeable multi-column native Cinnamon desklet for Linux Mint tha
 
 | Full Sidebar View | Disk Partitions & Live I/O Graphs | Desklet Configuration |
 | :---: | :---: | :---: |
-| ![Full Sidebar Preview](screenshots/sidebar-full.png) | ![Disk Partitions & Graphs](screenshots/disk-partitions.png) | ![Settings Window](screenshots/settings-dialog.png) |
+| ![Full Sidebar Preview](screenshots/sidebar-full.png?v=1.8.7) | ![Disk Partitions & Graphs](screenshots/disk-partitions.png?v=1.8.7) | ![Settings Window](screenshots/settings-dialog.png?v=1.8.7) |
 
 
 ---
