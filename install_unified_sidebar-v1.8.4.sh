@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Unified System Sidebar Cinnamon Desklet Installer (v1.8.3)
+# Unified System Sidebar Cinnamon Desklet Installer (v1.8.4)
 # UUID: unified-sidebar@remixedcat
-# New in v1.8.3:
-#   - Disk usage bars and I/O graphs now fully follow the selected palette (no forced orange)
-#   - Full theme consistency for borders, backgrounds, labels, bars, and graphs
+# New in v1.8.4:
+#   - Configurable number of columns (1-3) for the sidebar layout
+#   - Sections are distributed across columns for better horizontal space use
+#   - Column count changes now apply live (no Cinnamon reload required)
+#   - Text scale setting (0.7x–1.6x) that updates live
 # Previous features retained
 # Previous features retained (disk truncation fixes, IP geo, independent units, etc.)
 # ==============================================================================
@@ -16,7 +18,7 @@ DESKLET_DIR="$HOME/.local/share/cinnamon/desklets/$UUID"
 ICON_DIR="$DESKLET_DIR/icons"
 
 echo "============================================================"
-echo " Installing Unified System Sidebar Desklet (v1.8.3)"
+echo " Installing Unified System Sidebar Desklet (v1.8.4)"
 echo " Target: $DESKLET_DIR"
 echo "============================================================"
 
@@ -80,8 +82,8 @@ desklet_dir = os.path.expanduser(f"~/.local/share/cinnamon/desklets/{uuid}")
 metadata = {
     "uuid": uuid,
     "name": "Unified System Sidebar",
-    "description": "All-in-one dark sidebar with clock, native JS calendar, 5-day weather with automatic IP geolocation, CPU/RAM, temperature sensors with independent units, network stats, live Cairo graphs for all disk partitions, and selectable color palettes.",
-    "version": "1.8.3",
+    "description": "All-in-one dark sidebar with clock, native JS calendar, 5-day weather with automatic IP geolocation, CPU/RAM, temperature sensors with independent units, network stats, live Cairo graphs for all disk partitions, selectable color palettes, and configurable columns.",
+    "version": "1.8.4",
     "prevent-decorations": True
 }
 with open(os.path.join(desklet_dir, "metadata.json"), "w", encoding="utf-8") as f:
@@ -217,7 +219,7 @@ schema = {
         "appearance_sec": {
             "type": "section",
             "title": "Appearance & Refresh",
-            "keys": ["color_palette", "sidebar_width", "bg_opacity", "update_interval", "use_24h"]
+            "keys": ["color_palette", "sidebar_width", "bg_opacity", "num_columns", "text_scale", "update_interval", "use_24h"]
         },
         "modules_sec": {
             "type": "section",
@@ -278,7 +280,7 @@ schema = {
         "max": 520,
         "step": 10,
         "units": "px",
-        "description": "Sidebar width"
+        "description": "Width per column"
     },
     "bg_opacity": {
         "type": "scale",
@@ -301,6 +303,22 @@ schema = {
         "type": "switch",
         "default": False,
         "description": "Use 24-hour clock format"
+    },
+    "num_columns": {
+        "type": "spinbutton",
+        "default": 1,
+        "min": 1,
+        "max": 3,
+        "step": 1,
+        "description": "Number of columns"
+    },
+    "text_scale": {
+        "type": "scale",
+        "default": 1.0,
+        "min": 0.7,
+        "max": 1.6,
+        "step": 0.1,
+        "description": "Text scale"
     },
     "show_clock": {
         "type": "switch",
@@ -451,11 +469,23 @@ cat << 'EOF' > "$DESKLET_DIR/stylesheet.css"
     font-family: "Ubuntu", "Noto Sans", sans-serif;
 }
 
+.usb-column {
+    padding: 0 6px;
+}
+
 .usb-section {
     border: 1px solid transparent;
     border-radius: 8px;
     padding: 10px;
     margin-bottom: 10px;
+    min-width: 160px;
+}
+
+.usb-section-title {
+    font-size: 11px;
+    font-weight: bold;
+    letter-spacing: 0.8px;
+    margin-bottom: 6px;
 }
 
 .usb-section-title {
@@ -735,6 +765,14 @@ function formatRate(bytesPerSec) {
     return formatBytes(bytesPerSec) + "/s";
 }
 
+function makeEllipsizeLabel(opts) {
+    let lbl = new St.Label(opts);
+    if (lbl.clutter_text) {
+        lbl.clutter_text.set_ellipsize(Pango.EllipsizeMode.END);
+    }
+    return lbl;
+}
+
 function makeNoEllipsizeLabel(opts) {
     let lbl = new St.Label(opts);
     if (lbl.clutter_text) {
@@ -787,6 +825,8 @@ UnifiedSidebarDesklet.prototype = {
 
         this.settings = new Settings.DeskletSettings(this, UUID, deskletId);
         this._bindSettings();
+        this._lastNumColumns = Math.max(1, Math.min(3, this.num_columns || 1));
+        this._lastSidebarWidth = this.sidebar_width || 320;
 
         this._buildUI();
         this._applyPalette();
@@ -798,6 +838,8 @@ UnifiedSidebarDesklet.prototype = {
         this.settings.bind("color_palette", "color_palette", this._onAppearanceChanged.bind(this));
         this.settings.bind("bg_opacity", "bg_opacity", this._onAppearanceChanged.bind(this));
         this.settings.bind("sidebar_width", "sidebar_width", this._onAppearanceChanged.bind(this));
+        this.settings.bind("num_columns", "num_columns", this._onAppearanceChanged.bind(this));
+        this.settings.bind("text_scale", "text_scale", this._onAppearanceChanged.bind(this));
         this.settings.bind("update_interval", "update_interval", this._scheduleLoop.bind(this));
 
         const generalKeys = [
@@ -830,7 +872,12 @@ UnifiedSidebarDesklet.prototype = {
     },
 
     _onAppearanceChanged: function() {
+        // Full rebuild on any appearance change so palette, opacity, width, and columns all update live
+        this._lastNumColumns = Math.max(1, Math.min(3, this.num_columns || 1));
+        this._lastSidebarWidth = this.sidebar_width || 320;
+        this._buildUI();
         this._applyPalette();
+        this._updateAll();
     },
 
     _onDiskSettingsChanged: function() {
@@ -855,12 +902,20 @@ UnifiedSidebarDesklet.prototype = {
         let pal = this._getPalette();
         this._currentPalette = pal;
         let op = (this.bg_opacity !== undefined) ? this.bg_opacity : 0.92;
-        let w = this.sidebar_width || 320;
-
+        let baseW = this.sidebar_width || 320;
+        let numCols = Math.max(1, Math.min(3, this.num_columns || 1));
+        let w = baseW * numCols;
         let bg = pal.bg.replace("{OP}", op.toFixed(2));
         // Derive a border color from title with transparency for theme consistency
         let borderCol = pal.title + "40";  // ~25% opacity approximation via hex if supported, or use rgba
         this._mainBox.set_style("width: " + w + "px; background-color: " + bg + "; color: " + pal.text + "; border: 1px solid " + pal.title + "33;");
+
+        // Style column boxes
+        if (this._columnBoxes) {
+            for (let col of this._columnBoxes) {
+                col.set_style("padding: 0 4px;");
+            }
+        }
 
         // Apply to sections with matching borders
         let sections = [this._clockSec, this._calSec, this._weatherSec, this._cpuSec, this._memSec, this._diskSec, this._sensorSec, this._netSec];
@@ -885,19 +940,34 @@ UnifiedSidebarDesklet.prototype = {
             if (sensTitle && sensTitle.set_style) sensTitle.set_style("color: " + pal.title + ";");
         }
 
-        // Clock labels
-        if (this._timeLabel) this._timeLabel.set_style("color: " + pal.text + ";");
-        if (this._dateLabel) this._dateLabel.set_style("color: " + pal.text_sec + ";");
-        if (this._uptimeLabel) this._uptimeLabel.set_style("color: " + pal.text_sub + ";");
-        if (this._calBody) this._calBody.set_style("color: " + pal.text_sec + ";");
+        // Apply text scale
+        let scale = (this.text_scale !== undefined) ? this.text_scale : 1.0;
+        let fs = (base) => Math.round(base * scale) + "px";
 
-        // Memory labels
-        if (this._memLabel) this._memLabel.set_style("color: " + pal.text + ";");
-        if (this._swapLabel) this._swapLabel.set_style("color: " + pal.text_sub + ";");
+        if (this._timeLabel) this._timeLabel.set_style("color: " + pal.text + "; font-size: " + fs(28) + "; font-weight: bold;");
+        if (this._dateLabel) this._dateLabel.set_style("color: " + pal.text_sec + "; font-size: " + fs(12) + ";");
+        if (this._uptimeLabel) this._uptimeLabel.set_style("color: " + pal.text_sub + "; font-size: " + fs(11) + ";");
+        if (this._calBody) this._calBody.set_style("color: " + pal.text_sec + "; font-size: " + fs(11) + ";");
 
-        // Network
-        if (this._netSpeedLabel) this._netSpeedLabel.set_style("color: " + pal.text + ";");
-        if (this._netTotalLabel) this._netTotalLabel.set_style("color: " + pal.text_sub + ";");
+        // Titles with scale
+        let titlesScaled = [this._calHeader, this._weatherHeader, this._cpuHeader, this._diskHeader, this._netHeader];
+        for (let t of titlesScaled) {
+            if (t) t.set_style("color: " + pal.title + "; font-size: " + fs(11) + "; font-weight: bold;");
+        }
+        if (this._memSec) {
+            let memTitle = this._memSec.get_children()[0];
+            if (memTitle && memTitle.set_style) memTitle.set_style("color: " + pal.title + "; font-size: " + fs(11) + "; font-weight: bold;");
+        }
+        if (this._sensorSec) {
+            let sensTitle = this._sensorSec.get_children()[0];
+            if (sensTitle && sensTitle.set_style) sensTitle.set_style("color: " + pal.title + "; font-size: " + fs(11) + "; font-weight: bold;");
+        }
+
+        // Memory / network with scale
+        if (this._memLabel) this._memLabel.set_style("color: " + pal.text + "; font-size: " + fs(11) + ";");
+        if (this._swapLabel) this._swapLabel.set_style("color: " + pal.text_sub + "; font-size: " + fs(10) + ";");
+        if (this._netSpeedLabel) this._netSpeedLabel.set_style("color: " + pal.text + "; font-size: " + fs(11) + ";");
+        if (this._netTotalLabel) this._netTotalLabel.set_style("color: " + pal.text_sub + "; font-size: " + fs(10) + ";");
 
         // Disk cards (rebuilt ones get colors on next rebuild; force refresh)
         if (this._diskCardRefs) {
@@ -931,9 +1001,40 @@ UnifiedSidebarDesklet.prototype = {
         if (this._mainBox.queue_relayout) this._mainBox.queue_relayout();
     },
 
+    _arrangeColumns: function() {
+        if (!this._mainBox) return;
+        this._mainBox.destroy_all_children();
+        this._columnBoxes = [];
+
+        let numCols = Math.max(1, Math.min(3, this.num_columns || 1));
+        let sections = [
+            this._clockSec, this._calSec, this._weatherSec, this._cpuSec,
+            this._memSec, this._diskSec, this._sensorSec, this._netSec
+        ].filter(s => s);
+
+        for (let i = 0; i < numCols; i++) {
+            let col = new St.BoxLayout({ vertical: true, style_class: "usb-column" });
+            col.set_x_expand(true);
+            col.set_y_expand(true);
+            this._columnBoxes.push(col);
+            this._mainBox.add_child(col);
+        }
+
+        // Distribute sections evenly across columns
+        for (let i = 0; i < sections.length; i++) {
+            let sec = sections[i];
+            sec.set_x_expand(true);
+            sec.set_x_align(Clutter.ActorAlign.FILL);
+            let colIdx = i % numCols;
+            this._columnBoxes[colIdx].add_child(sec);
+        }
+
+        if (this._mainBox.queue_relayout) this._mainBox.queue_relayout();
+    },
+
     _buildUI: function() {
         this._mainBox = new St.BoxLayout({
-            vertical: true,
+            vertical: false,
             style_class: "usb-container"
         });
 
@@ -945,31 +1046,33 @@ UnifiedSidebarDesklet.prototype = {
         this._clockSec.add_child(this._timeLabel);
         this._clockSec.add_child(this._dateLabel);
         this._clockSec.add_child(this._uptimeLabel);
-        this._mainBox.add_child(this._clockSec);
 
         // 2. Native JS Calendar
         this._calSec = new St.BoxLayout({ vertical: true, style_class: "usb-section" });
         this._calHeader = new St.Label({ text: "CALENDAR", style_class: "usb-section-title" });
+        if (this._calHeader.clutter_text) this._calHeader.clutter_text.set_ellipsize(Pango.EllipsizeMode.END);
         this._calBody = new St.Label({ text: "", style_class: "usb-cal-grid" });
         this._calSec.add_child(this._calHeader);
         this._calSec.add_child(this._calBody);
-        this._mainBox.add_child(this._calSec);
 
         // 3. 5-Day Weather
         this._weatherSec = new St.BoxLayout({ vertical: true, style_class: "usb-section" });
         this._weatherHeader = new St.Label({ text: "5-DAY FORECAST", style_class: "usb-section-title" });
+        if (this._weatherHeader.clutter_text) {
+            this._weatherHeader.clutter_text.set_ellipsize(Pango.EllipsizeMode.END);
+        }
+        this._weatherHeader.set_x_expand(true);
         this._weatherSec.add_child(this._weatherHeader);
         this._weatherBox = new St.BoxLayout({ vertical: true });
         this._weatherSec.add_child(this._weatherBox);
-        this._mainBox.add_child(this._weatherSec);
 
         // 4. CPU & Individual Cores
         this._cpuSec = new St.BoxLayout({ vertical: true, style_class: "usb-section" });
         this._cpuHeader = new St.Label({ text: "CPU USAGE", style_class: "usb-section-title" });
+        if (this._cpuHeader.clutter_text) this._cpuHeader.clutter_text.set_ellipsize(Pango.EllipsizeMode.END);
         this._cpuSec.add_child(this._cpuHeader);
         this._cpuCoresBox = new St.BoxLayout({ vertical: true });
         this._cpuSec.add_child(this._cpuCoresBox);
-        this._mainBox.add_child(this._cpuSec);
 
         // 5. Memory & Swap
         this._memSec = new St.BoxLayout({ vertical: true, style_class: "usb-section" });
@@ -980,35 +1083,34 @@ UnifiedSidebarDesklet.prototype = {
         this._memSec.add_child(this._memLabel);
         this._memSec.add_child(this._memBar.actor);
         this._memSec.add_child(this._swapLabel);
-        this._mainBox.add_child(this._memSec);
 
         // 6. All Disk Partitions
         this._diskSec = new St.BoxLayout({ vertical: true, style_class: "usb-section" });
         this._diskHeader = new St.Label({ text: "DISK PARTITIONS", style_class: "usb-section-title" });
+        if (this._diskHeader.clutter_text) this._diskHeader.clutter_text.set_ellipsize(Pango.EllipsizeMode.END);
         this._diskSec.add_child(this._diskHeader);
         this._diskCardsBox = new St.BoxLayout({ vertical: true });
         this._diskSec.add_child(this._diskCardsBox);
-        this._mainBox.add_child(this._diskSec);
 
         // 7. Temperature Sensors
         this._sensorSec = new St.BoxLayout({ vertical: true, style_class: "usb-section" });
         this._sensorSec.add_child(new St.Label({ text: "TEMPERATURES", style_class: "usb-section-title" }));
         this._sensorBox = new St.BoxLayout({ vertical: true });
         this._sensorSec.add_child(this._sensorBox);
-        this._mainBox.add_child(this._sensorSec);
 
         // 8. Network
         this._netSec = new St.BoxLayout({ vertical: true, style_class: "usb-section" });
         this._netHeader = new St.Label({ text: "NETWORK", style_class: "usb-section-title" });
+        if (this._netHeader.clutter_text) this._netHeader.clutter_text.set_ellipsize(Pango.EllipsizeMode.END);
         this._netSpeedLabel = makeNoEllipsizeLabel({ text: "Down: --  |  Up: --", style_class: "usb-row-label" });
         this._netTotalLabel = makeNoEllipsizeLabel({ text: "Total RX: --  |  TX: --", style_class: "usb-row-sub" });
         this._netSec.add_child(this._netHeader);
         this._netSec.add_child(this._netSpeedLabel);
         this._netSec.add_child(this._netTotalLabel);
-        this._mainBox.add_child(this._netSec);
 
         this._updateWeatherHeader();
         this._rebuildDiskCards();
+        this._arrangeColumns();
         this.setContent(this._mainBox);
     },
 
@@ -1123,19 +1225,22 @@ UnifiedSidebarDesklet.prototype = {
             let titleStr = p.dev + (p.label ? " [" + p.label + "]" : "");
             let subStr = mnt ? ("Mount: " + mnt) : ("Unmounted (" + (p.fstype || "raw") + " • " + p.size_str + ")");
 
-            let nameLbl = new St.Label({ text: titleStr, style_class: "usb-row-label" });
-            nameLbl.set_style("color: " + pal.text + ";");
+            let nameLbl = makeEllipsizeLabel({ text: titleStr, style_class: "usb-row-label" });
+            let scale = (this.text_scale !== undefined) ? this.text_scale : 1.0;
+            nameLbl.set_style("color: " + pal.text + "; font-size: " + Math.round(11 * scale) + "px;");
+            nameLbl.set_x_expand(true);
             card.add_child(nameLbl);
 
-            let subLbl = new St.Label({ text: subStr, style_class: "usb-row-sub" });
-            subLbl.set_style("color: " + pal.text_sub + ";");
+            let subLbl = makeEllipsizeLabel({ text: subStr, style_class: "usb-row-sub" });
+            subLbl.set_style("color: " + pal.text_sub + "; font-size: " + Math.round(10 * scale) + "px;");
+            subLbl.set_x_expand(true);
             card.add_child(subLbl);
 
             let spaceValLbl = makeNoEllipsizeLabel({
                 text: mnt ? "Calculating space..." : ("Capacity: " + p.size_str),
                 style_class: "usb-row-val"
             });
-            spaceValLbl.set_style("color: " + pal.text_val + ";");
+            spaceValLbl.set_style("color: " + pal.text_val + "; font-size: " + Math.round(11 * scale) + "px;");
             card.add_child(spaceValLbl);
 
             let barRef = null;
@@ -1148,7 +1253,7 @@ UnifiedSidebarDesklet.prototype = {
             let ioCanvas = null;
             if (showIo) {
                 ioLbl = makeNoEllipsizeLabel({ text: "R: 0 B/s  |  W: 0 B/s", style_class: "usb-row-sub" });
-                ioLbl.set_style("color: " + pal.text_sub + ";");
+                ioLbl.set_style("color: " + pal.text_sub + "; font-size: " + Math.round(10 * scale) + "px;");
                 ioCanvas = this._createIoGraphCanvas(p.kname);
                 card.add_child(ioLbl);
                 card.add_child(ioCanvas);
@@ -1281,6 +1386,9 @@ UnifiedSidebarDesklet.prototype = {
             this._weatherHeader.set_text("5-DAY FORECAST (" + loc.toUpperCase() + ")");
         } else {
             this._weatherHeader.set_text("5-DAY FORECAST");
+        }
+        if (this._weatherHeader.clutter_text) {
+            this._weatherHeader.clutter_text.set_ellipsize(Pango.EllipsizeMode.END);
         }
     },
 
@@ -1426,13 +1534,14 @@ UnifiedSidebarDesklet.prototype = {
         for (let i = 0; i < times.length; i++) {
             let row = new St.BoxLayout({ vertical: false, style_class: "usb-weather-row" });
             let dLbl = new St.Label({ text: times[i].slice(5) + "  " + this._weatherCodeText(codes[i]), style_class: "usb-row-label" });
-            dLbl.set_style("color: " + pal.text + ";");
+            let scale = (this.text_scale !== undefined) ? this.text_scale : 1.0;
+            dLbl.set_style("color: " + pal.text + "; font-size: " + Math.round(11 * scale) + "px;");
             dLbl.set_x_expand(true);
             let tLbl = makeNoEllipsizeLabel({
                 text: Math.round(maxs[i]) + sym + " / " + Math.round(mins[i]) + sym,
                 style_class: "usb-row-val"
             });
-            tLbl.set_style("color: " + pal.text_val + ";");
+            tLbl.set_style("color: " + pal.text_val + "; font-size: " + Math.round(11 * scale) + "px;");
             row.add_child(dLbl);
             row.add_child(tLbl);
             this._weatherBox.add_child(row);
@@ -1464,11 +1573,13 @@ UnifiedSidebarDesklet.prototype = {
                 let pct = dTotal > 0 ? ((dTotal - dIdle) / dTotal) * 100.0 : 0;
                 if (k === "cpu") {
                     this._cpuHeader.set_text("CPU USAGE (" + pct.toFixed(1) + "%)");
-                    this._cpuHeader.set_style("color: " + pal.title + ";");
+                    let scale = (this.text_scale !== undefined) ? this.text_scale : 1.0;
+                    this._cpuHeader.set_style("color: " + pal.title + "; font-size: " + Math.round(11 * scale) + "px; font-weight: bold;");
                 } else {
                     let row = new St.BoxLayout({ vertical: false });
                     let lbl = makeNoEllipsizeLabel({ text: k.toUpperCase() + ": " + pct.toFixed(0) + "% ", style_class: "usb-row-sub" });
-                    lbl.set_style("width: 72px; color: " + pal.text_sub + ";");
+                    let scale = (this.text_scale !== undefined) ? this.text_scale : 1.0;
+                    lbl.set_style("width: 72px; color: " + pal.text_sub + "; font-size: " + Math.round(10 * scale) + "px;");
                     let bar = this._createBarCanvas(pct, "cpu");
                     row.add_child(lbl);
                     row.add_child(bar.actor);
@@ -1599,10 +1710,11 @@ UnifiedSidebarDesklet.prototype = {
 
             let row = new St.BoxLayout({ vertical: false });
             let lbl = new St.Label({ text: s.label, style_class: "usb-row-label" });
-            lbl.set_style("color: " + pal.text + ";");
+            let scale = (this.text_scale !== undefined) ? this.text_scale : 1.0;
+            lbl.set_style("color: " + pal.text + "; font-size: " + Math.round(11 * scale) + "px;");
             lbl.set_x_expand(true);
             let val = makeNoEllipsizeLabel({ text: disp, style_class: "usb-row-val" });
-            val.set_style("color: " + pal.text_val + ";");
+            val.set_style("color: " + pal.text_val + "; font-size: " + Math.round(11 * scale) + "px;");
             row.add_child(lbl);
             row.add_child(val);
             this._sensorBox.add_child(row);
@@ -1610,7 +1722,8 @@ UnifiedSidebarDesklet.prototype = {
         }
         if (shown === 0) {
             let empty = new St.Label({ text: "No active sensors selected.", style_class: "usb-row-sub" });
-            empty.set_style("color: " + pal.text_sub + ";");
+            let scale = (this.text_scale !== undefined) ? this.text_scale : 1.0;
+            empty.set_style("color: " + pal.text_sub + "; font-size: " + Math.round(10 * scale) + "px;");
             this._sensorBox.add_child(empty);
         }
     },
@@ -1674,7 +1787,7 @@ if command -v dbus-send >/dev/null 2>&1; then
 fi
 
 echo "============================================================"
-echo " Installation complete (v1.8.3)!"
-echo " Disk bars and graphs now match the selected palette (no more forced orange)."
-echo " Open Desklet Configure > Appearance to select a theme."
+echo " Installation complete (v1.8.4)!"
+echo " Configurable columns, live palette/opacity/width, and text scale added."
+echo " Open Desklet Configure > Appearance to adjust."
 echo "============================================================"
