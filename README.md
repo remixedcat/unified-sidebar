@@ -5,7 +5,7 @@
 [![OS: Linux Mint](https://img.shields.io/badge/OS-Linux%20Mint%2022.x-87cf3e.svg)](https://linuxmint.com/)
 [![GJS / Cairo](https://img.shields.io/badge/Built%20With-GJS%20%7C%20Bash%20%7C%20Python%203-3776ab.svg)](#project-structure)
 
-An all-in-one, dark-themed native Cinnamon desklet for Linux Mint that displays your clock, uptime, monthly calendar, 5-day weather forecast, per-core CPU bars, RAM/Swap usage, hardware temperature sensors, network speeds/totals, and live Cairo space & I/O history graphs for every detected disk partition.
+An all-in-one, themeable multi-column native Cinnamon desklet for Linux Mint that displays your clock, uptime, monthly calendar, 5-day weather forecast, per-core CPU bars, RAM/Swap usage, hardware temperature sensors, network speeds/totals, and live Cairo space & I/O history graphs for every detected disk partition.
 
 ---
 
