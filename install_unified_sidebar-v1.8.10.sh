@@ -1,7 +1,13 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Unified System Sidebar Cinnamon Desklet Installer (v1.8.7)
+# Unified System Sidebar Cinnamon Desklet Installer (v1.8.10)
 # UUID: unified-sidebar@remixedcat
+# New in v1.8.10:
+#   - Calendar rebuilt as a proper aligned grid with leading/trailing days and highlighted today
+# New in v1.8.9:
+#   - Calendar alignment fixed with consistent 3-character columns
+# New in v1.8.8:
+#   - Fixed calendar day alignment (consistent 4-character monospace columns)
 # New in v1.8.7:
 #   - CPU bars are slightly rounded and more compact vertically (matching memory bar style)
 # New in v1.8.6:
@@ -26,7 +32,7 @@ DESKLET_DIR="$HOME/.local/share/cinnamon/desklets/$UUID"
 ICON_DIR="$DESKLET_DIR/icons"
 
 echo "============================================================"
-echo " Installing Unified System Sidebar Desklet (v1.8.7)"
+echo " Installing Unified System Sidebar Desklet (v1.8.10)"
 echo " Target: $DESKLET_DIR"
 echo "============================================================"
 
@@ -72,6 +78,12 @@ cat << 'EOF' > "$ICON_DIR/temp.svg"
 </svg>
 EOF
 
+# Desklet icon (embedded)
+echo "[1b/5] Writing desklet icon.png..."
+base64 -d > "$DESKLET_DIR/icon.png" << 'ICONB64'
+iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAYAAABXAvmHAAABJklEQVR4nGNgGAWjYGQDRmIVhs259p+WDsEGVqVoEXQfQQUD4XB0gM8jeD2A7PgjLWHUdBNRwKZmFZyNyxM4PQBz/EA4HB3APILNE1g9QEvHC0spkazn7bN7OD3BRB1nDRzA8MBgSjrIAOYe9EJlyMcAC7EKbaZNI9uSI1lZZOslBIZ8DIx6YKDBkPcA0ZmYlhmREjDkY2DIe4DoJFS32Jckg5tiN5PsGHLAkI+BUQ8MNBjyHiA6E9MrU5IKhnwMDHkPEJ2ETi/wJ9sS04SNZOslBIZ8DIx6YKDBkPcA0ZmYlhmREjDkY2DIe4DoJHTMx5OgGqst2ylyDDlgyMfA8PMAbPgaeXJhMIBhO7w+PGdoYGBIz5HBwJCepUQGg3WeeBSMAgoBAFHhVMjIGA35AAAAAElFTkSuQmCC
+ICONB64
+
 # ------------------------------------------------------------------------------
 # 2. Detect All Disk Partitions & Temperature Sensors, Generate metadata.json
 #    and settings-schema.json
@@ -91,7 +103,7 @@ metadata = {
     "uuid": uuid,
     "name": "Unified System Sidebar",
     "description": "All-in-one dark sidebar with clock, native JS calendar, 5-day weather with automatic IP geolocation, CPU/RAM, temperature sensors with independent units, network stats, live Cairo graphs for all disk partitions, selectable color palettes, and configurable columns.",
-    "version": "1.8.7",
+    "version": "1.8.10",
     "prevent-decorations": True
 }
 with open(os.path.join(desklet_dir, "metadata.json"), "w", encoding="utf-8") as f:
@@ -955,7 +967,6 @@ UnifiedSidebarDesklet.prototype = {
         if (this._timeLabel) this._timeLabel.set_style("color: " + pal.text + "; font-size: " + fs(28) + "; font-weight: bold;");
         if (this._dateLabel) this._dateLabel.set_style("color: " + pal.text_sec + "; font-size: " + fs(12) + ";");
         if (this._uptimeLabel) this._uptimeLabel.set_style("color: " + pal.text_sub + "; font-size: " + fs(11) + ";");
-        if (this._calBody) this._calBody.set_style("color: " + pal.text_sec + "; font-size: " + fs(11) + ";");
 
         // Titles with scale
         let titlesScaled = [this._calHeader, this._weatherHeader, this._cpuHeader, this._diskHeader, this._netHeader];
@@ -1059,7 +1070,7 @@ UnifiedSidebarDesklet.prototype = {
         this._calSec = new St.BoxLayout({ vertical: true, style_class: "usb-section" });
         this._calHeader = new St.Label({ text: "CALENDAR", style_class: "usb-section-title" });
         if (this._calHeader.clutter_text) this._calHeader.clutter_text.set_ellipsize(Pango.EllipsizeMode.END);
-        this._calBody = new St.Label({ text: "", style_class: "usb-cal-grid" });
+        this._calBody = new St.BoxLayout({ vertical: true });
         this._calSec.add_child(this._calHeader);
         this._calSec.add_child(this._calBody);
 
@@ -1370,6 +1381,9 @@ UnifiedSidebarDesklet.prototype = {
     },
 
     _updateCalendar: function() {
+        if (!this._calBody) return;
+        this._calBody.destroy_all_children();
+
         let d = new Date();
         let year = d.getFullYear();
         let month = d.getMonth();
@@ -1380,25 +1394,60 @@ UnifiedSidebarDesklet.prototype = {
         ];
         this._calHeader.set_text(months[month].toUpperCase() + " " + year);
 
+        let pal = this._getPalette();
+        let scale = (this.text_scale !== undefined) ? this.text_scale : 1.0;
+        let fs = Math.round(11 * scale) + "px";
+
+        // Header row
+        let headerRow = new St.BoxLayout({ vertical: false });
+        let dayNames = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
+        for (let i = 0; i < 7; i++) {
+            let lbl = new St.Label({ text: dayNames[i], style_class: "usb-cal-cell" });
+            lbl.set_style("color: " + pal.text_sub + "; font-size: " + fs + "; font-weight: bold; min-width: 28px; text-align: center;");
+            lbl.set_x_expand(true);
+            headerRow.add_child(lbl);
+        }
+        this._calBody.add_child(headerRow);
+
+        // Build grid including leading/trailing days from adjacent months
         let firstDay = new Date(year, month, 1).getDay();
         let daysInMonth = new Date(year, month + 1, 0).getDate();
+        let daysInPrev = new Date(year, month, 0).getDate();
 
-        let lines = ["Su  Mo  Tu  We  Th  Fr  Sa"];
-        let line = "";
-        for (let i = 0; i < firstDay; i++) {
-            line += "    ";
+        let cells = [];
+        // Leading days
+        for (let i = firstDay - 1; i >= 0; i--) {
+            cells.push({ day: daysInPrev - i, other: true });
         }
+        // Current month
         for (let day = 1; day <= daysInMonth; day++) {
-            let s = (day < 10 ? " " + day : "" + day);
-            if (day === today) s = "[" + (day < 10 ? "0" + day : day) + "]";
-            else s = " " + s + " ";
-            line += s;
-            if ((firstDay + day) % 7 === 0 || day === daysInMonth) {
-                lines.push(line);
-                line = "";
-            }
+            cells.push({ day: day, other: false, isToday: (day === today) });
         }
-        this._calBody.set_text(lines.join("\n"));
+        // Trailing days to fill the grid
+        let trailing = 1;
+        while (cells.length % 7 !== 0) {
+            cells.push({ day: trailing++, other: true });
+        }
+
+        for (let r = 0; r < cells.length; r += 7) {
+            let row = new St.BoxLayout({ vertical: false, style: "margin-top: 2px;" });
+            for (let c = 0; c < 7; c++) {
+                let cell = cells[r + c];
+                let lbl = new St.Label({ text: "" + cell.day, style_class: "usb-cal-cell" });
+                let color = pal.text;
+                let weight = "normal";
+                if (cell.isToday) {
+                    color = pal.cpu || "#34d399";
+                    weight = "bold";
+                } else if (cell.other) {
+                    color = pal.text_sub || "#94a3b8";
+                }
+                lbl.set_style("color: " + color + "; font-size: " + fs + "; font-weight: " + weight + "; min-width: 28px; text-align: center;");
+                lbl.set_x_expand(true);
+                row.add_child(lbl);
+            }
+            this._calBody.add_child(row);
+        }
     },
 
     _updateWeatherHeader: function() {
@@ -1809,7 +1858,7 @@ if command -v dbus-send >/dev/null 2>&1; then
 fi
 
 echo "============================================================"
-echo " Installation complete (v1.8.7)!"
+echo " Installation complete (v1.8.10)!"
 echo " Configurable columns, live palette/opacity/width, and text scale added."
 echo " Open Desklet Configure > Appearance to adjust."
 echo "============================================================"
